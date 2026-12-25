@@ -595,6 +595,16 @@ Pas de jeu pour 150 champs NTSC (`jagrun`) :
 
 **Vérifications :** `recomp_test` à 0 échec (niveaux 1, 2, 3, 5, 6 et 7, `--2p`, `--options`, `--interp`) ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège, avec moins de retard (niveau 1 NTSC : 147 → 93 ; niveau 2 : 157 → 98 ; niveau 7 : 165 → 91) ; MAME : introduction et niveaux 1, 2 et 5 corrects.
 
+## Vingtième retour : lignes rouges autour du portrait de la fille
+
+**Ligne du haut.** Pendant l'arrivée des deux portraits, la ligne 119 était rouge à gauche et noire à droite, et la coupure suivait le visage. Ce défaut est dans le jeu d'origine (ligne 118 dans MAME) : l'IRQ qui change le défilement pour le portrait du bas arrive une ligne avant la fin de la bande noire.
+
+**Correction** (`tools/rom_patches.py`) : cette IRQ arrive une ligne plus tard (`$EF63` : `$F2` → `$F1`), et la suivante attend une ligne de moins (`$EF6F` : `$CA` → `$CB`) pour garder sa place.
+
+**Ligne du bas.** Une ligne rouge fixe (176) restait sous le portrait, là aussi comme sur la NES : le jeu vide les banques CHR 4-7 (`JSR $ED2F`) une ligne avant d'afficher la bande noire, et la couleur du fond se voit. **Correction :** ce `JSR` (`$EF78`) est remplacé par trois `NOP` ; la bande noire suit directement le portrait.
+
+**Vérification :** introduction recapturée dans jagrun ; dans la scène des portraits, seules ces deux lignes changent.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.

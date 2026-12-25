@@ -179,6 +179,19 @@ def _key_code():
     ])
 
 
+# ---------------------------------------------------------------------------
+# Introduction, portraits (banque fixe 15) : le jeu d'origine applique le
+# défilement du portrait du bas une ligne trop tôt, dans la bande noire : une
+# ligne rouge et noire suit le visage. IRQ une ligne plus tard ; la suivante
+# attend une ligne de moins et garde sa place.
+# ---------------------------------------------------------------------------
+PORTRAIT_IRQ3 = 0xEF63    # LDA #$F2 (période 14 lignes -> 15)
+PORTRAIT_IRQ4 = 0xEF6F    # LDA #$CA (54 -> 53)
+# Sous ce portrait, le jeu vide les banques CHR une ligne avant d'afficher la
+# bande noire : le fond rouge se voit. Sans ce vidage, la bande suit le portrait.
+PORTRAIT_OFF = 0xEF78     # JSR $ED2F -> 3 NOP
+
+
 def patches():
     """[(décalage dans la PRG-ROM, octets attendus ou None, nouveaux octets)]"""
     base = MENU_BANK * 8192 - 0xA000
@@ -193,6 +206,9 @@ def patches():
         (b7 + KEY_CODE, bytes.fromhex('a53a8500a539853aa5008539'), _key_code()),
         (b7 + KEY_PTRS, bytes([0xC9, 0xBB, 0xDC, 0xBB]), bytes([KEY_BUF & 0xFF, KEY_BUF >> 8] * 2)),
         (b7 + KEY_LABEL, bytes([0x62, 0x22]), bytes([0x22, 0x22])),
+        (15 * 8192 + PORTRAIT_IRQ3 - 0xE000, bytes([0xA9, 0xF2]), bytes([0xA9, 0xF1])),
+        (15 * 8192 + PORTRAIT_IRQ4 - 0xE000, bytes([0xA9, 0xCA]), bytes([0xA9, 0xCB])),
+        (15 * 8192 + PORTRAIT_OFF - 0xE000, bytes([0x20, 0x2F, 0xED]), bytes([0xEA] * 3)),
     ]
 
 

@@ -1,6 +1,6 @@
 # Relais : état du projet au 2026-12-25
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Dix-neuvième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingtième retour »).
 
 ## Où on en est
 
@@ -49,5 +49,7 @@ Les scripts utilisés étaient temporaires et ne sont pas dans le dépôt. La m�
 2. **Jaguar :** `jagrun --shot-every 1`, et la RAM du jeu lue à chaque champ avec `--pad-pipe`.
 3. **Alignement :** cumul du compteur d'images du jeu (`$23`) depuis le début de la ville, puis la meilleure image voisine. La capture Jaguar est décalée d'un pixel à gauche et d'une ligne vers le bas.
 4. **Couleurs :** les deux palettes diffèrent ; associer chaque couleur NES à la couleur Jaguar la plus fréquente aux mêmes pixels.
+
+Les lignes rouges juste au-dessus et juste au-dessous du portrait de la fille existent sur la NES ; elles sont corrigées exprès dans `tools/rom_patches.py`, donc cet écart est normal.
 
 Ne pas corriger : les limites entre zones que MAME montre une ligne plus tôt, les débris de l'explosion (hasard), les sprites coupés au bord de l'écran (voulu).
