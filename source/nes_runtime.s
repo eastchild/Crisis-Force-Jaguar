@@ -1214,9 +1214,9 @@ nes_vram:       ds.b    4096           ; 4 nametables logiques (miroir appliqué
 nes_oam:        ds.b    256
 nes_palette:    ds.b    32
 nes_apu:        ds.b    32             ; $4000-$401F
-hle_iptr:       ds.l    1              ; introduction : objet suivant de hle_iord
-hle_isig:       ds.b    $3A            ; ses objets ($6000-$6039) au dernier tri
-hle_iord:       ds.w    $3A+1          ; ses objets triés : (pièces << 8) | objet, 0 = fin
+    .even
+hle_isig:       ds.b    $3A            ; introduction : objets ($6000-$6039) au dernier tri
+hle_iord:       ds.w    $3A+1          ; numéros d'objet, du plus gros au plus petit, -1 = fin
 hle_order:      ds.b    2              ; OAM à afficher dans l'ordre du dessin (introduction)
 hle_xoam:       ds.b    256            ; sprites des objets que le jeu fait clignoter (hle_sprites)
     .long

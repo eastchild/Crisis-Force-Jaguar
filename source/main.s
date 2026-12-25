@@ -150,37 +150,33 @@ Start:
 ;; Vidéo (d'après le startup Atari) : 320x240 RGB16, NES centrée
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-XMARGIN         equ 8               ; pixels affichés avant la zone visible
+HSIDE           equ (1280-(256*NES_PIXCLK))/2 ; bordure de chaque côté (0, sauf --pillarbox)
 
 InitVideo:
     move.w  CONFIG,d0
     andi.w  #VIDTYPE,d0
     beq.s   .pal
     move.w  #525,frame_hl              ; demi-lignes par image
-    move.w  #NTSC_HMID,d2
-    move.w  #NTSC_WIDTH,d0
+    move.w  #176+HSIDE,d2              ; 1re horloge de l'image
+    move.w  #844+1,d0                  ; horloges par demi-ligne (HP + 1)
     move.w  #NTSC_VMID,d6
     move.w  #NTSC_HEIGHT,d4
     bra.s   .calc
 .pal:
     move.w  #625,frame_hl
-    move.w  #PAL_HMID,d2
-    move.w  #PAL_WIDTH,d0
+    move.w  #196+HSIDE,d2
+    move.w  #850+1,d0
     move.w  #PAL_VMID,d6
     move.w  #PAL_HEIGHT,d4
 .calc:
-    move.w  d0,d1
-    asr.w   #1,d1
     ;; Zone visible : 1280 horloges (320 pixels Jaguar) à partir de la
     ;; première colonne visible des téléviseurs (et de BigPEmu), 176 en NTSC,
-    ;; 196 en PAL. L'affichage commence XMARGIN pixels plus tôt : les objets
-    ;; décalés à gauche par le défilement fin gardent un XPOS positif
-    move.w  #176-(XMARGIN*NES_PIXCLK),d2
-    cmpi.w  #PAL_WIDTH,d0
-    bne.s   .hdb
-    move.w  #196-(XMARGIN*NES_PIXCLK),d2
-.hdb:
-    subq.w  #1,d1
+    ;; 196 en PAL. L'affichage couvre exactement les 256 pixels NES : à côté,
+    ;; c'est la bordure (BORD1, noire) et non la couleur de fond de la NES. Les
+    ;; objets décalés à gauche par le défilement fin ont donc un XPOS négatif.
+    move.w  d2,d1
+    add.w   #256*NES_PIXCLK,d1
+    sub.w   d0,d1                      ; fin, dans la seconde demi-ligne
     ori.w   #$400,d1
     move.w  d1,HDE
     move.w  d2,HDB1
@@ -192,9 +188,7 @@ InitVideo:
     move.w  d6,a_vde
     move.w  d5,VDB
     move.w  #$FFFF,VDE
-    ;; Image NES centrée dans la zone visible, en pixels (marge + 0 en
-    ;; pleine largeur, + 32 en --pillarbox)
-    move.w  #XMARGIN+((1280-(256*NES_PIXCLK))/(2*NES_PIXCLK)),a_xpos
+    move.w  #0,a_xpos                  ; l'image commence au 1er pixel affiché
     ;; Image NES (240 lignes) centrée verticalement
     move.w  d6,d0
     sub.w   d5,d0

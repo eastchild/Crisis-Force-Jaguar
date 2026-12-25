@@ -137,7 +137,7 @@ Rappel : sur ce titre, c'est **SELECT (Option sur la manette Jaguar)** qui dépl
 
 - **Avant** : en mode 320 colonnes (pixel de 4 cycles d'horloge vidéo), l'image NES de 256 pixels n'occupait que 80 % de la largeur, avec des bandes sur les côtés.
 - **Maintenant** : pixel de 5 cycles (`PWIDTH5`). 256 pixels × 5 = 1 280 cycles, exactement la largeur d'un écran Jaguar natif 320×240 (320 × 4). L'image remplit toute la largeur, sans mise à l'échelle approximative : chaque pixel NES a la même largeur, 1,25 pixel Jaguar, proche du rapport de pixel 8:7 de la NES sur un téléviseur. Les 240 lignes NES correspondent aux 240 lignes natives.
-- **Cadrage horizontal** : l'image commence à la première colonne visible des téléviseurs et de BigPEmu (horloge 176 en NTSC, 196 en PAL) et occupe les 1 280 horloges suivantes. `HDB` est placé 8 pixels plus tôt (`XMARGIN`) et `a_xpos` vaut 8 : les objets décalés par le défilement fin gardent un XPOS positif. L'ancien centrage, (largeur − 1 280) / 10, laissait une bande de fond d'environ 2 pixels à gauche dans BigPEmu.
+- **Cadrage horizontal** : l'image commence à la première colonne visible des téléviseurs et de BigPEmu (horloge 176 en NTSC, 196 en PAL) et occupe les 1 280 horloges suivantes. (Depuis le vingt-troisième retour, `HDB` et `HDE` tombent sur les bords de l'image et `a_xpos` vaut 0.) L'ancien centrage, (largeur − 1 280) / 10, laissait une bande de fond d'environ 2 pixels à gauche dans BigPEmu.
 - **Ancien affichage** : `python build.py --pillarbox` (image centrée avec bordures).
 
 ## Commandes
@@ -609,7 +609,7 @@ Pas de jeu pour 150 champs NTSC (`jagrun`) :
 
 En PAL, l'écran montre 24 lignes au-dessus et 24 au-dessous de l'image NES. Elles prenaient la couleur de fond du jeu (rouge pendant les portraits, bleu dans la ville), car les branches de tête de la liste d'objets menaient directement au STOP et laissaient voir `BG`.
 
-**Correction** (`BuildObjectList`, `RefreshOL`) : ces branches mènent maintenant à un objet noir (`strip_obj`, 1 bpp, 320 pixels, CLUT 252), puis au STOP. La seconde branche est prise une demi-ligne plus tôt, sinon la première ligne sous l'image gardait la couleur. En NTSC, la ligne juste au-dessus de l'image devient noire aussi. Les côtés, hors de l'image, gardent la couleur de fond, comme sur la NES.
+**Correction** (`BuildObjectList`, `RefreshOL`) : ces branches mènent maintenant à un objet noir (`strip_obj`, 1 bpp, 320 pixels, CLUT 252), puis au STOP. La seconde branche est prise une demi-ligne plus tôt, sinon la première ligne sous l'image gardait la couleur. En NTSC, la ligne juste au-dessus de l'image devient noire aussi. Les côtés : voir le vingt-troisième retour.
 
 **Essayé et abandonné :** laisser `BG` noir et dessiner la couleur de fond par un objet sous toute l'image. L'OP prend alors du bus sur les 240 lignes : essaims à 127 pas pour 150 champs au lieu de 146. `VDB` / `VDE` ne conviennent pas : `VDE` doit rester à `$FFFF` (défaut matériel).
 
@@ -625,7 +625,25 @@ En PAL, l'écran montre 24 lignes au-dessus et 24 au-dessous de l'image NES. Ell
 
 Ce code n'existe que dans la cartouche (`RT_JAGUAR`) : `recomp_test` compare toujours la routine d'origine.
 
-**Vérifications (bandes PAL et ordre des sprites) :** jagemu en NTSC et PAL ; JagMCP en NTSC (retard identique avant et après sur 3300 images) et, pour les bandes, avec une cartouche forcée en PAL ; `recomp_test` à 0 échec ; `jagrun_stages` niveaux 1 à 7 sans erreur (niveau 2 PAL : retard 51 → 60 sur 820 images, les autres à quelques images près).
+**Vérifications (bandes PAL et ordre des sprites) :** jagemu en NTSC et PAL ; JagMCP, qui tourne en PAL (retard identique avant et après sur 3300 images ; mesures NTSC au vingt-troisième retour) ; `recomp_test` à 0 échec ; `jagrun_stages` niveaux 1 à 7 sans erreur (niveau 2 PAL : retard 51 → 60 sur 820 images, les autres à quelques images près).
+
+## Vingt-troisième retour : bandes colorées sur les côtés
+
+L'affichage commençait 8 pixels avant l'image NES et finissait 13 (PAL) à 18 (NTSC) pixels après : ces colonnes prenaient la couleur de fond.
+
+**Correction** (`InitVideo`) : `HDB` et `HDE` tombent exactement sur les bords de l'image (`HDE` = `HDB` + 1 280 − demi-ligne, bit 10 à 1). À côté, c'est la bordure `BORD1`, noire. `a_xpos` vaut 0, donc les objets décalés par le défilement fin ont un XPOS négatif, permis par le matériel (12 bits signés). Aucun coût : l'introduction garde les mêmes compteurs de vitesse.
+
+**Coût en NTSC de l'ordre des sprites (vingt-deuxième retour) :** JagMCP avec une cartouche forcée en NTSC, 3000 images depuis le démarrage. Le jeu garde sa vitesse, mais quelques images de la scène des ennemis ne sont pas affichées. La boucle de dessin de `.lintro` a été allégée (`hle_iord` ne garde que les numéros d'objet) :
+
+| Version | Images de jeu | Affichées | Retard |
+|---|---|---|---|
+| avant le tri (`ec88484`) | 2204 | 2172 | 44 |
+| avec le tri (`1b17f69` + côtés) | 2206 | 2152 | 64 |
+| avec le tri allégé | 2206 | 2164 | 50 |
+
+Un petit objet de l'introduction peut s'arrêter à une autre hauteur d'une version à l'autre : le tirage au hasard (`$2A`, `$4F`) dépend du temps libre du processeur.
+
+**Vérifications :** `recomp_test` à 0 échec (9 passes) ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège.
 
 ## Reste à faire
 

@@ -304,20 +304,25 @@ hle_sprites:
     cmpi.b  #$3A,d7
     bcs.s   .lis2
     movea.l d6,a0
-    clr.w   (a0)                       ; fin (aucun objet n'a 0 pièce)
+    move.w  #-1,(a0)                   ; fin
+    lea     hle_iord,a0
+.lis6:                                 ; triée : ne garder que les numéros d'objet
+    cmp.l   a0,d6
+    beq.s   .lidraw
+    clr.b   (a0)
+    addq.l  #2,a0
+    bra.s   .lis6
 .lidraw:
     moveq   #$40,d2
     moveq   #0,d1
-    move.l  #hle_iord,hle_iptr
+    lea     hle_iord,a0
 .lid1:
-    movea.l hle_iptr,a0
-    moveq   #0,d7
     move.w  (a0)+,d7
-    beq     .lsend
-    andi.w  #$FF,d7
-    move.l  a0,hle_iptr
+    bmi     .lsend
+    move.l  a0,-(sp)
     move.b  (a4,d7.w),d3
     bsr     .lmeta
+    movea.l (sp)+,a0
     tst.b   d2
     bne.s   .lid1
     bra     .lfull

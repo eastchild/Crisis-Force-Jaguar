@@ -1,6 +1,6 @@
 # Relais : état du projet au 2026-12-25
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-deuxième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-troisième retour »).
 
 ## Où on en est
 
@@ -23,6 +23,7 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 - **NMI abrégé** (`$24` ≠ 0) : son image n'est pas affichée (`nmi_late`). `stat_drawn` plus petit que `stat_nmi` est donc normal quand le jeu est en retard.
 - **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
 - **Coût de l'OP :** un objet de plus sur toute l'image ralentit le jeu (essaims : 146 → 127 pas pour 150 champs). Le cache noir (`strip_obj`) ne sert donc que hors de l'image.
+- **JagMCP est en PAL :** `CONFIG` y vaut PAL, donc ses mesures sont celles du PAL (20 % de temps en plus par image). Pour le NTSC, construire dans une copie du projet une cartouche dont `InitVideo` ignore `CONFIG` et écrit `VP` = 523 et `HP` = 844.
 - **Pointeurs :** ne rien ranger dans l'octet haut. Le 68000 l'ignore, Unicorn (`recomp_test`) non.
 - **rmac :** pas de priorité des opérateurs, tout est calculé de gauche à droite.
 
