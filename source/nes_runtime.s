@@ -59,9 +59,7 @@ rt_pvc0         equ 100         ; .w non nul : écritures PPU chronométrées da
 RT_VARS_SIZE    equ 102
 
 ;; Codes d'erreur (rt_error)
-RTE_FELL_OFF    equ 1           ; fin de code recompilé atteinte
 RTE_GEN         equ 2           ; instruction non traduite
-RTE_JTAB        equ 3           ; entrée de table de sauts inconnue
 RTE_BRK         equ 4
 RTE_DISPATCH    equ 5           ; cible de saut dynamique inconnue
 
@@ -655,15 +653,28 @@ rt_wr_apu:
     move.w  d4,d5
     lsl.w   #8,d5
     move.b  d3,d5
+    move.w  sr,-(sp)
+    move.w  #$2700,sr                  ; NMI et IRQ imbriquée écrivent dans le même anneau
     move.l  dsp_ring_wr,d4
     andi.w  #63,d4
     lsl.w   #2,d4
     lea     dsp_ring,a0
+    ;; Une écriture du 68000 en RAM DSP peut se perdre quand le bus est chargé
+    ;; (mesuré sur console, jagrun --audit) : relue, et refaite si besoin
+.lent:
     move.l  d5,(a0,d4.w)
+    move.l  (a0,d4.w),d3
+    cmp.l   d3,d5
+    bne.s   .lent
     move.l  dsp_ring_wr,d4
     addq.l  #1,d4
     andi.l  #63,d4
+.lidx:
     move.l  d4,dsp_ring_wr
+    move.l  dsp_ring_wr,d3
+    cmp.l   d3,d4
+    bne.s   .lidx
+    move.w  (sp)+,sr
     .endif
     rts
 
@@ -720,7 +731,7 @@ rt_rd_4017:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Banque CHR ($B000-$EFFF), adresse calculée (STA $B000,Y...) : d4 = adresse,
-;; d3 = valeur. Même décodage que rt_wr_mapper, sans la table de saut.
+;; d3 = valeur. Aussi atteint par rt_wr_mapper.
 rt_wr_chr:
     st      rt_pdirty(a6)
     move.w  d4,d5
@@ -790,35 +801,8 @@ rt_wr_mapper:
     move.b  d3,rt_prgswap(a6)
     bra     rt_update_slots
 .chr:
-    ;; banque = ((quartet - $B) * 2) + (idx >> 1) ; idx bit 0 : moitié haute
-    st      rt_pdirty(a6)
-    move.w  a0,d4
-    rol.w   #4,d4
-    andi.w  #$0F,d4
-    subi.w  #$0B,d4
-    add.w   d4,d4
-    move.w  d5,-(sp)
-    lsr.w   #1,d5
-    add.w   d5,d4                      ; numéro de banque 0-7
-    add.w   d4,d4
-    lea     rt_chrbank(a6,d4.w),a0
-    move.w  (sp)+,d5
-    btst    #0,d5
-    bne.s   .chrhi
-    move.w  (a0),d4
-    andi.w  #$1F0,d4
-    andi.w  #$0F,d3
-    or.w    d3,d4
-    move.w  d4,(a0)
-    rts
-.chrhi:
-    move.w  (a0),d4
-    andi.w  #$0F,d4
-    andi.w  #$1F,d3
-    lsl.w   #4,d3
-    or.w    d3,d4
-    move.w  d4,(a0)
-    rts
+    move.w  a0,d4                      ; adresse
+    bra     rt_wr_chr
 .irq:
     tst.b   d5
     beq.s   .latlo
@@ -1093,14 +1077,8 @@ rt_dispatch_find:
 ;; Erreurs : code dans rt_error, adresse 68000 fautive dans rt_erraddr
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-rt_fell_off:
-    move.w  #RTE_FELL_OFF,rt_error+rt_vars
-    bra.s   rt_err_pc
 rt_gen_error:
     move.w  #RTE_GEN,rt_error+rt_vars
-    bra.s   rt_err_pc
-rt_bad_jtab:
-    move.w  #RTE_JTAB,rt_error+rt_vars
     bra.s   rt_err_pc
 rt_brk:
     move.w  #RTE_BRK,rt_error+rt_vars

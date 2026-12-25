@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Simulateur Â« Jaguar lÃ©ger Â» du programme complet (output/CrisisForce.bin) sous
-Unicorn (68000), pour dÃ©boguer l'intÃ©gration sans Ã©mulateur Jaguar :
-  - les registres matÃ©riels ($F00000-$F1FFFF) sont de la mÃ©moire ordinaire ;
-  - l'interruption vidÃ©o est injectÃ©e toutes les ~INSNS_PER_FRAME instructions
+Simulateur « Jaguar léger » du programme complet (output/CrisisForce.bin) sous
+Unicorn (68000), pour déboguer l'intégration sans émulateur Jaguar :
+  - les registres matériels ($F00000-$F1FFFF) sont de la mémoire ordinaire ;
+  - l'interruption vidéo est injectée toutes les ~INSNS_PER_FRAME instructions
     (cadre d'exception 68000 + vecteur LEVEL0) si le masque du SR le permet,
     avec INT1 indiquant la source (bit 0 = VI, bit 3 = PIT) ;
-  - le GPU est simulÃ© : quand gpu_busy passe Ã  1, le rendu (dÃ©cor + sprites)
-    est fait en Python Ã  partir de l'instantanÃ©, puis gpu_busy repasse Ã  0 ;
-  - les manettes renvoient Â« aucun bouton Â» (le build --autotest les simule).
+  - le GPU est simulé : quand gpu_busy passe à 1, le rendu (décor + sprites)
+    est fait en Python à partir de l'instantané, puis gpu_busy repasse à 0 ;
+  - les manettes renvoient « aucun bouton » (le build --autotest les simule).
 
 Les adresses des symboles viennent de la carte de rln (build.py -> -m).
 
@@ -16,7 +16,6 @@ Usage : python jag_sim.py [frames] [png de sortie]
 """
 
 import os
-import re
 import struct
 import subprocess
 import sys
@@ -25,6 +24,7 @@ from PIL import Image
 from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UcError, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.m68k_const import *
 
+from check_hw_rules import symbols
 from nes_probe import NES_RGB
 from jrisc import JRisc
 
@@ -71,17 +71,6 @@ INSNS_PER_FRAME = 60000
 LEVEL0 = 0x100
 
 
-def symbols():
-    """Symboles depuis le listing de rmac (main.lst) : on relit la carte de rln"""
-    path = os.path.join(OUT, 'CrisisForce.map')
-    syms = {}
-    if os.path.exists(path):
-        for line in open(path, errors='replace'):
-            for name, addr in re.findall(r'(\S+)\s+[LG]\s+([0-9A-Fa-f]{8})', line):
-                syms[name] = int(addr, 16)
-    return syms
-
-
 class Sim:
     def __init__(self, syms):
         self.syms = syms
@@ -94,8 +83,8 @@ class Sim:
         uc.mem_write(LOAD, image)
         uc.reg_write(UC_M68K_REG_SR, 0x2700)
         uc.reg_write(UC_M68K_REG_PC, LOAD)
-        # Manettes : aucun bouton (actifs Ã  0) ; le programme Ã©crit le sÃ©lecteur
-        # de rangÃ©e au mÃªme endroit, la valeur est rÃ©tablie avant chaque lecture
+        # Manettes : aucun bouton (actifs à 0) ; le programme écrit le sélecteur
+        # de rangée au même endroit, la valeur est rétablie avant chaque lecture
         joy = bytes.fromhex(os.environ.get('SIM_JOY', 'FFFFFFFF'))
         uc.mem_write(0xF14000, joy)
         # Manette 1 simulée (self.buttons : 'up', 'down', 'left', 'right', 'pause',
@@ -112,11 +101,6 @@ class Sim:
         while self.r16(a) != 0x4E73:
             a += 2
         uc.hook_add(UC_HOOK_CODE, self._rte_hook, begin=a, end=a)
-        # Copie VRAM/OAM faite par le GPU (gpu.s) : simulée à la première
-        # lecture de gpu_copy_busy par le 68000
-        cb = syms.get('gpu_copy_busy')
-        if cb:
-            uc.hook_add(UC_HOOK_MEM_READ, self._gpu_copy_hook, begin=cb, end=cb + 3)
         # GpuSetOlp (OLP écrit par le petit programme GPU set_olp) : fait en Python
         a = syms.get('GpuSetOlp')
         if a:
@@ -192,13 +176,6 @@ class Sim:
                             buts &= ~(1 << bit)
         self.uc.mem_write(0xF14000, struct.pack('>HH', stick & 0xFFFF, buts & 0xFFFF))
 
-    def _gpu_copy_hook(self, uc, access, addr, size, value, user):
-        s = self.syms
-        if self.r32(s['gpu_copy_busy']):
-            uc.mem_write(s['snap_vram'], bytes(uc.mem_read(s['nes_vram'], 2048)))
-            uc.mem_write(s['snap_oam'], bytes(uc.mem_read(s['nes_oam'], 256)))
-            uc.mem_write(s['gpu_copy_busy'], bytes(4))
-
     def rd(self, a, n):
         return bytes(self.uc.mem_read(a, n))
 
@@ -215,7 +192,7 @@ class Sim:
         self.uc.mem_write(a, struct.pack('>H', v & 0xFFFF))
 
     def _rte_hook(self, uc, address, size, user):
-        """RTE fait en Python (Unicorn ne sait pas l'exÃ©cuter en 68000)"""
+        """RTE fait en Python (Unicorn ne sait pas l'exécuter en 68000)"""
         sp = uc.reg_read(UC_M68K_REG_A7)
         sr, ret = struct.unpack('>HL', self.rd(sp, 6))
         uc.reg_write(UC_M68K_REG_A7, sp + 6)
@@ -246,7 +223,7 @@ class Sim:
         return True
 
     def step_frame(self):
-        """Une frame : 262 lignes ; IRQ VRC4 (PIT) toutes les (256 - latch) lignes si armÃ©e"""
+        """Une frame : 262 lignes ; IRQ VRC4 (PIT) toutes les (256 - latch) lignes si armée"""
         rt = self.syms['rt_vars']
         line = 0
         per_line = INSNS_PER_FRAME / 262
@@ -264,14 +241,14 @@ class Sim:
                 self.pit_next += period
                 self.interrupt(0x0008)
         self.frame += 1
-        # GPU simulÃ©
+        # GPU simulé
         busy = self.syms['gpu_busy']
         if self.r32(busy):
             self.gpu_render()
             self.w32(busy, 0)
         self.interrupt(0x0001)
 
-    # ---------- rendu GPU simulÃ© (mÃªme algorithme que gpu.s) ----------
+    # ---------- rendu GPU simulé (même algorithme que gpu.s) ----------
     def gpu_render(self):
         s = self.syms
         if getattr(self, 'real_gpu', False):
@@ -300,7 +277,7 @@ class Sim:
         self.last = (regs, vram, oam, chrptr)
 
     def screen(self):
-        """Image NES reconstruite depuis le dernier instantanÃ© (contrÃ´le visuel)"""
+        """Image NES reconstruite depuis le dernier instantané (contrôle visuel)"""
         regs, vram, oam, chrptr = self.last
         pal = regs[:32]
         ctrl, mask, sx, sy, mirror = regs[32], regs[33], regs[34], regs[35], regs[36]
@@ -438,6 +415,8 @@ def main():
     elif out and hasattr(sim, 'last'):
         sim.screen().resize((512, 480), Image.NEAREST).save(out)
         print('image :', out)
+    if err:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

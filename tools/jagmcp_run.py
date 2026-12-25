@@ -31,9 +31,11 @@ import re
 import subprocess
 import sys
 
+from check_hw_rules import symbols
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(PROJECT_DIR, 'output')
-EXE = os.environ.get('JAGMCP', r'D:\source_codes\JagMCP-v0.1.2-windows-x64\jagmcp-cli.exe')
+EXE = os.environ.get('JAGMCP', r'D:\source_codes\JagMCP-v0.1.7-windows-x64\jagmcp-cli.exe')
 BIOS = os.environ.get('JAG_BIOS', r'D:\source_codes\convert_room\Wacky Races\tools\jagroms\jaguar\jagboot.rom')
 
 
@@ -71,14 +73,6 @@ class JagMCP:
     def close(self):
         self.p.stdin.close()
         self.p.terminate()
-
-
-def symbols():
-    syms = {}
-    for line in open(os.path.join(OUT, 'CrisisForce.map'), errors='replace'):
-        for name, addr in re.findall(r'(\S+)\s+[LG]\s+([0-9A-Fa-f]{8})', line):
-            syms.setdefault(name, int(addr, 16))
-    return syms
 
 
 def counters(j, s):

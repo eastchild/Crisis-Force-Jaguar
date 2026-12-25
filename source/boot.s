@@ -8,6 +8,16 @@
 boot::
     move.w  #$2700,sr
     lea     $3FF0,a7
+    ;; Le boot ROM laisse le DSP tourner dans la RAM principale : les deux RISC
+    ;; sont arrêtés avant toute écriture en RAM (écran noir sur console sinon)
+    move.l  #0,D_CTRL
+    move.l  #0,G_CTRL
+    nop
+    nop
+    nop
+    nop
+    move.l  #0,D_FLAGS
+    move.l  #0,G_FLAGS
     ;; L'OP suit encore la liste du boot ROM, que la copie va écraser : il
     ;; passe d'abord sur notre STOP en $3FF8 (RAM basse, aligné phrase, hors
     ;; de la copie et de la pile). OLP est écrit par le GPU (le 68000 ne doit

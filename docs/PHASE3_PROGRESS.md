@@ -140,7 +140,7 @@ C'est un interpréteur 6502 complet en 68000, pour le code non couvert par les t
 
 | Outil | Rôle |
 |---|---|
-| `tools/recomp_test.py [frames] [--interp]` | Banc différentiel sous Unicorn (68000). Pour chaque NMI/IRQ de la ROM exécutée par py65, l'état d'entrée est chargé et le gestionnaire recompilé est exécuté. RAM, WRAM, VRAM, palette, OAM et registres sont ensuite comparés à la référence ; en cas d'écart, une comparaison instruction par instruction le localise. `--interp` exécute tout par l'interpréteur de secours. |
+| `tools/recomp_test.py [frames] [niveau] [--interp] [--2p]` | Banc différentiel sous Unicorn (68000). Pour chaque NMI/IRQ de la ROM exécutée par py65, l'état d'entrée est chargé et le gestionnaire recompilé est exécuté. RAM, WRAM, VRAM, palette, OAM, registres et écritures du son sont ensuite comparés à la référence ; en cas d'écart, une comparaison instruction par instruction le localise. `--interp` exécute tout par l'interpréteur de secours ; `--2p` joue une partie à deux joueurs. Code de sortie 1 en cas d'écart. |
 | `tools/jag_sim.py [frames] [png] [--gpu]` | Programme Jaguar complet sous Unicorn : interruptions VBL et PIT injectées, GPU simulé ou réel (`--gpu`, émulateur RISC avec contrôle des écritures hors zones). |
 | `tools/jrisc.py` | Émulateur des processeurs RISC de Tom et Jerry (encodages vérifiés sur rmac). |
 | `tools/gpu_test.py` | Exécute `gpu.s` sur l'état réel du programme et compose l'image (PNG). |

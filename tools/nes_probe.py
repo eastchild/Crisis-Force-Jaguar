@@ -48,6 +48,8 @@ NES_RGB = [
 class NES:
     """Bus mémoire + matériel minimal. Sert directement de mémoire à py65."""
 
+    buttons2 = shift2 = 0         # manette 2 (attributs de classe : absents des anciens états sauvés)
+
     def __init__(self, rom):
         prg_size = rom[4] * 16384
         self.prg = bytes(rom_patches.apply(bytearray(rom[16:16 + prg_size])))   # ROM du portage
@@ -110,6 +112,10 @@ class NES:
                 bit = self.shift & 1
                 self.shift = (self.shift >> 1) | 0x80
                 return 0x40 | bit
+            if addr == 0x4017:
+                bit = self.shift2 & 1
+                self.shift2 = (self.shift2 >> 1) | 0x80
+                return 0x40 | bit
             return 0x40
         if addr < 0x8000:
             return self.wram[addr - 0x6000]
@@ -132,11 +138,9 @@ class NES:
                 self.oam[(self.oam_addr + i) & 0xFF] = self[base + i]
             self.dma_cycles += 513
         elif addr == 0x4016:
-            if self.strobe and not (val & 1):
-                self.shift = self.buttons
+            if self.strobe or val & 1:
+                self.shift, self.shift2 = self.buttons, self.buttons2
             self.strobe = val & 1
-            if self.strobe:
-                self.shift = self.buttons
         elif addr == rom_patches.KEY_REG:
             rom_patches.key_hook(self.wram, val)   # ligne KEY des options (ROM modifiée)
         elif 0x6000 <= addr < 0x8000:

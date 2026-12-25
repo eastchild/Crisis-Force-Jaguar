@@ -18,11 +18,12 @@ Variables : MAME (mame.exe), MAME_ROMS (dossier des ROM du BIOS Jaguar).
 """
 
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+from check_hw_rules import symbols
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(PROJECT_DIR, 'output')
@@ -50,14 +51,6 @@ end)
 '''
 
 
-def symbols():
-    syms = {}
-    for line in open(os.path.join(OUT, 'CrisisForce.map'), errors='replace'):
-        for name, addr in re.findall(r'(\S+)\s+[LG]\s+([0-9A-Fa-f]{8})', line):
-            syms.setdefault(name, int(addr, 16))
-    return syms
-
-
 def uniform(png):
     from PIL import Image
     im = Image.open(png).convert('RGB').resize((64, 32))
@@ -65,10 +58,11 @@ def uniform(png):
 
 
 def run_stage(stage, frames, tmp, keep=None):
+    """-> (résultat en clair, réussi)"""
     r = subprocess.run([sys.executable, os.path.join(PROJECT_DIR, 'build.py'), '--autotest', '--stage', str(stage)],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
     if r.returncode != 0:
-        return f'niveau {stage} : build échoué'
+        return f'niveau {stage} : build échoué', False
     s = symbols()
     need = ('rt_vars', 'rt_frame', 'exc_vec', 'stat_nmi', 'stat_drawn', 'stat_lag', 'stat_gpubusy', 'stat_ldrop')
     lua = os.path.join(tmp, 'probe.lua')
@@ -83,14 +77,15 @@ def run_stage(stage, frames, tmp, keep=None):
                     '-autoboot_script', lua], cwd=os.path.dirname(MAME), env=env,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if not os.path.exists(out):
-        return f'niveau {stage} : pas de résultat (MAME arrêté ?)'
+        return f'niveau {stage} : pas de résultat (MAME arrêté ?)', False
     res = open(out).read().strip()
     pngs = [os.path.join(dp, f) for dp, _, fs in os.walk(snaps) for f in fs if f.endswith('.png')]
     blank = sum(1 for p in pngs if uniform(p))
     if keep and pngs:
         os.makedirs(keep, exist_ok=True)
         shutil.copy(sorted(pngs)[-1], os.path.join(keep, f'stage{stage}.png'))
-    return f'niveau {stage} : {res} ; captures {len(pngs) - blank}/{len(pngs)} non unies'
+    ok = res.startswith('err=0 exc=0 ') and not blank
+    return f'niveau {stage} : {res} ; captures {len(pngs) - blank}/{len(pngs)} non unies', ok
 
 
 def main():
@@ -98,9 +93,13 @@ def main():
     stages = [int(x) for x in args[0].split(',')] if args else list(range(1, 8))
     frames = int(args[1]) if len(args) > 1 else 3000
     keep = next((a[8:] for a in sys.argv[1:] if a.startswith('--snaps=')), None)
+    failed = False
     with tempfile.TemporaryDirectory() as tmp:
         for st in stages:
-            print(run_stage(st, frames, tmp, keep), flush=True)
+            text, ok = run_stage(st, frames, tmp, keep)
+            print(text, flush=True)
+            failed |= not ok
+    sys.exit(failed)
 
 
 if __name__ == '__main__':

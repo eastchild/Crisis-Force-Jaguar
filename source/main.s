@@ -48,8 +48,16 @@ Start:
 .lfirst:
     addq.l  #1,boot_count
     move.l  #INITSTACK,a7
-    ;; (pas d'écriture de 0 dans G_CTRL / D_CTRL : arrêter un RISC depuis le
-    ;; 68000 n'est pas fiable ; le GPU et le DSP sont au repos à l'amorçage)
+    ;; Arrêt des deux RISC, comme dans boot.s (chargeurs qui sautent l'amorce).
+    ;; Au démarrage seulement : ensuite, un RISC ne s'arrête que lui-même
+    move.l  #0,D_CTRL
+    move.l  #0,G_CTRL
+    nop
+    nop
+    nop
+    nop
+    move.l  #0,D_FLAGS
+    move.l  #0,G_FLAGS
     move.l  #$00070007,G_END
     move.l  #$00070007,D_END
     move.w  #$100,JOYSTICK             ; son activé (bit 8)
@@ -2054,8 +2062,6 @@ a_ypos:         ds.w    1
 a_xpos:         ds.w    1              ; XPOS (pixels) du bord gauche de l'image NES
 bgo_sx:         ds.w    1
 bgo_sy:         ds.w    1
-bgo_nx:         ds.w    1
-bgo_ny:         ds.w    1
 bgo_screenx:    ds.w    1
 bgo_screeny:    ds.w    1
 bgo_h:          ds.w    1
@@ -2100,7 +2106,6 @@ dbg_gpuwait:    ds.l    1              ; build --jagdebug : frames d'attente du 
 gpu_dbg:        ds.l    1              ; dernière étape atteinte par le GPU
 dbg_dspcount:   ds.l    1              ; compteur d'échantillons DSP à la VBL précédente
     .long
-gpu_copy_busy:  ds.l    1              ; (inutilisé : VRAM/OAM copiées par le 68000 ; lu par jag_sim)
 snap_pending:   ds.l    1              ; instantané en cours de rendu
 snap_front:     ds.l    1              ; tampons de sprites du rendu en cours
 snap_behind:    ds.l    1

@@ -39,7 +39,10 @@ ABS = re.compile(r'(?<![#\w])\$([0-9a-f]+)(?:\.[wl])?(?!\s*\()', re.I)
 FLOW = re.compile(r'^(b[a-z]{2}|bra|bsr|db[a-z]+|jmp|jsr|rts|rte|rtr|trap)(\.|$)')
 
 
-def load_map(path):
+def symbols(path=os.path.join(PROJECT_DIR, 'output', 'CrisisForce.map')):
+    """Symboles de la carte de rln (build.py) : {nom: adresse}"""
+    if not os.path.exists(path):
+        sys.exit(f'{path} introuvable : relancer build.py')
     syms = {}
     for line in open(path, errors='replace'):
         for name, addr in re.findall(r'(\S+)\s+[LG]\s+([0-9A-Fa-f]{8})', line):
@@ -274,7 +277,7 @@ def check_risc(fname, syms):
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(PROJECT_DIR, 'output')
-    syms = load_map(os.path.join(out, 'CrisisForce.map'))
+    syms = symbols(os.path.join(out, 'CrisisForce.map'))
     faults = []
     try:
         import capstone  # noqa: F401

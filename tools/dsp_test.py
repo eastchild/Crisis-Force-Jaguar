@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """
-Test du synthÃƒÂ© APU du DSP (source/dsp.s) dans l'ÃƒÂ©mulateur RISC (jrisc.py).
+Test du synthé APU du DSP (source/dsp.s) dans l'émulateur RISC (jrisc.py).
 
-1. La ROM est exÃƒÂ©cutÃƒÂ©e par py65 (nes_probe.py) ; chaque ÃƒÂ©criture APU est
-   relevÃƒÂ©e avec son cycle CPU.
-2. Le code DSP est extrait de output/CrisisForce.bin (build.py) et exÃƒÂ©cutÃƒÂ© :
-   les ÃƒÂ©critures sont dÃƒÂ©posÃƒÂ©es dans l'anneau dsp_ring au bon moment (comme
-   rt_wr_apu), l'interruption I2S est dÃƒÂ©clenchÃƒÂ©e ÃƒÂ  25 971 Hz.
-3. Les ÃƒÂ©chantillons ÃƒÂ©crits dans L_I2S forment assets/sound_preview/dsp_*.wav.
+1. La ROM est exécutée par py65 (nes_probe.py) ; chaque écriture APU est
+   relevée avec son cycle CPU.
+2. Le code DSP est extrait de output/CrisisForce.bin (build.py) et exécuté :
+   les écritures sont déposées dans l'anneau dsp_ring au bon moment (comme
+   rt_wr_apu), l'interruption I2S est déclenchée à 25 971 Hz.
+3. Les échantillons écrits dans L_I2S forment assets/sound_preview/dsp_*.wav.
 
 Usage : python dsp_test.py [secondes] [niveau]
 """
 
 import os
-import re
 import struct
 import sys
 import wave
 
+from check_hw_rules import symbols
 from jrisc import JRisc, Memory
 from nes_probe import BTN_START, BTN_B, BTN_LEFT, BTN_RIGHT, NES, boot, run_frames
 
@@ -31,19 +31,11 @@ L_I2S = 0xF1A148
 CPU_HZ = 1789773
 START_FRAME = 700         # début de la capture : niveau 1 lancé, musique en cours
 RATE = 26593900 / (64 * 16)
-MAIN_STEPS = 120          # instructions de la boucle principale entre deux ÃƒÂ©chantillons
-
-
-def symbols():
-    syms = {}
-    for line in open(os.path.join(OUT, 'CrisisForce.map'), errors='replace'):
-        for name, addr in re.findall(r'(\S+)\s+[LG]\s+([0-9A-Fa-f]{8})', line):
-            syms[name] = int(addr, 16)
-    return syms
+MAIN_STEPS = 120          # instructions de la boucle principale entre deux échantillons
 
 
 def capture_writes(seconds, stage):
-    """Ãƒâ€°critures APU (temps en secondes depuis le dÃƒÂ©but de la partie, adresse, valeur)"""
+    """Écritures APU (temps en secondes depuis le début de la partie, adresse, valeur)"""
     nes, cpu = boot()
     if stage > 1:
         nes.prg = bytearray(nes.prg)
@@ -110,12 +102,12 @@ def main():
     out = []
     mem.write_hooks[L_I2S] = lambda v: out.append(v)
 
-    print('Capture des ÃƒÂ©critures APU (py65)...', flush=True)
+    print('Capture des écritures APU (py65)...', flush=True)
     writes = replay_writes(*replay) if replay else capture_writes(seconds, stage)
     # Trace des voies au moment du mixage (pulse1+2, triangle, bruit, DMC)
     mix_pc = syms.get('dsp_dmc_done')
     chans = []
-    print(f'  {len(writes)} ÃƒÂ©critures', flush=True)
+    print(f'  {len(writes)} écritures', flush=True)
 
     dsp = JRisc(mem, D_RAM, D_FLAGS)
     dsp.pc = syms['dsp_start']
@@ -124,7 +116,7 @@ def main():
     nsamples = int(seconds * RATE)
     for i in range(nsamples):
         t = i / RATE
-        # ÃƒÂ©critures du 68000 arrivÃƒÂ©es avant cet ÃƒÂ©chantillon
+        # écritures du 68000 arrivées avant cet échantillon
         while wi < len(writes) and writes[wi][0] <= t:
             _, a, v = writes[wi]
             idx = mem.r32(ring_wr) & 63
@@ -133,7 +125,7 @@ def main():
             wi += 1
         for _ in range(MAIN_STEPS):
             dsp.step()
-        # interruption I2S (hors crÃƒÂ©neau de saut retardÃƒÂ©)
+        # interruption I2S (hors créneau de saut retardé)
         while dsp.delay is not None:
             dsp.step()
         n_before = len(out)
@@ -146,9 +138,9 @@ def main():
                 dsp.step()
                 guard += 1
             if guard >= 5000:
-                sys.exit(f'ISR bloquÃƒÂ©e en ${dsp.pc:06X}')
+                sys.exit(f'ISR bloquée en ${dsp.pc:06X}')
         if i % int(RATE) == 0:
-            print(f'  {t:.0f} s : {len(out)} ÃƒÂ©chantillons, pc ${dsp.pc:06X}', flush=True)
+            print(f'  {t:.0f} s : {len(out)} échantillons, pc ${dsp.pc:06X}', flush=True)
     samples = [struct.unpack('>h', struct.pack('>H', v & 0xFFFF))[0] for v in out]
     os.makedirs(PREVIEW, exist_ok=True)
     path = os.path.join(PREVIEW, 'dsp_replay.wav' if replay else f'dsp_stage{stage}.wav')
@@ -159,7 +151,7 @@ def main():
         w.writeframes(b''.join(struct.pack('<h', s) for s in samples))
     if samples:
         rms = (sum(s * s for s in samples) / len(samples)) ** 0.5
-        print(f'{len(samples)} ÃƒÂ©chantillons, min {min(samples)} max {max(samples)} rms {rms:.0f} -> {path}')
+        print(f'{len(samples)} échantillons, min {min(samples)} max {max(samples)} rms {rms:.0f} -> {path}')
     if replay:
         path = os.path.join(PREVIEW, 'dsp_replay_channels.txt')
         with open(path, 'w') as f:

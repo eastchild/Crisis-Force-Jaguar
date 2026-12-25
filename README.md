@@ -84,6 +84,9 @@ frames, drawn frames, dropped frames, 68000 and GPU profiles) in
 JagMCP, a cycle-faithful emulator built from the MiSTer core (set
 `JAGMCP` and `JAG_BIOS`). `tools/mame_stages.py` is a quick headless regression in MAME
 (every stage: runtime errors, counters, non-blank screenshots; set `MAME` and `MAME_ROMS`).
+`tools/jagrun_stages.py` runs every stage in `jagrun`
+([jaguar-tools](https://github.com/budfolk/jaguar-tools)), NTSC and PAL, from random RAM, and
+reports hardware traps (set `JAGRUN`).
 The development log is in `docs/` (in French).
 
 ### Legal
@@ -182,7 +185,9 @@ réelle (images de jeu, images affichées, images sautées, profils du 68000 et 
 JagMCP, un émulateur fidèle au cycle près tiré du cœur MiSTer (variables `JAGMCP` et
 `JAG_BIOS`). `tools/mame_stages.py` est une non-régression rapide sous MAME, sans fenêtre
 (chaque niveau : erreurs du runtime, compteurs, captures non unies ; variables `MAME` et
-`MAME_ROMS`). Le journal de développement est dans `docs/`.
+`MAME_ROMS`). `tools/jagrun_stages.py` lance chaque niveau dans `jagrun`
+([jaguar-tools](https://github.com/budfolk/jaguar-tools)), en NTSC et en PAL, avec une RAM
+aléatoire au départ, et signale les pièges du matériel (variable `JAGRUN`). Le journal de développement est dans `docs/`.
 
 ### Mentions légales
 

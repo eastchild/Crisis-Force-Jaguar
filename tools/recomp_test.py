@@ -14,7 +14,10 @@ chargé, le gestionnaire recompilé est appelé, et la mémoire est comparée à
 l'état de sortie de la référence.
 
 Usage :
-    python recomp_test.py [frames] [niveau]     (défaut : 1200 frames, niveau 1)
+    python recomp_test.py [frames] [niveau] [--2p] [--options] [--interp]
+                                                (défaut : 1200 frames, niveau 1)
+Code de sortie 1 si une interruption diffère ou si la partie n'a pas démarré.
+--2p : partie à deux joueurs (les deux manettes jouent).
 """
 
 import os
@@ -22,23 +25,24 @@ import subprocess
 import struct
 import sys
 
-from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_CODE, UcError
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UcError
 from unicorn.m68k_const import *
 
-from nes_probe import (NES, BTN_START, BTN_B, BTN_A, BTN_LEFT, BTN_RIGHT, BTN_SELECT, BTN_DOWN, CYCLES_PER_FRAME,
-                       VBLANK_START, boot)
+from nes_probe import (NES, BTN_START, BTN_B, BTN_A, BTN_LEFT, BTN_RIGHT, BTN_SELECT, BTN_UP, BTN_DOWN,
+                       CYCLES_PER_FRAME, VBLANK_START, boot)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS_BIN = r'D:\source_codes\jagstudio\buildfiles\bin'
+JS_BIN = os.path.join(os.environ.get('JAGSTUDIO', r'D:\source_codes\jagstudio\buildfiles'), 'bin')   # voir build.py
 SRC = os.path.join(PROJECT_DIR, 'source')
 OUT = os.path.join(PROJECT_DIR, 'output')
 LOAD = 0x4000
+STAGE_PATCH = 14 * 8192 + 0xB14      # opérande de LDA #$00 (nouvelle partie) : niveau de départ - 1
 
 # Décalages rt_vars (nes_runtime.s)
 RT = dict(slotptr=0, slotbank=16, iflag=20, irqpend=21, prgreg0=22, prgreg1=23, prgswap=24, mirror=25,
           ppuctrl=26, ppumask=27, ppustatus=28, ppuw=29, oamaddr=30, ppubuf=31, vaddr=32, scrollx=34,
           scrolly=35, padshift=36, padstrobe=37, pad=38, irqlatch=39, irqctrl=40, chrbank=42,
-          error=58, erraddr=60)
+          error=58, erraddr=60, padshift2=77, pad2=78)
 
 
 def build():
@@ -87,6 +91,8 @@ class Jag:
         self.inv_labels = {v: k for k, v in self.labels.items()}
         self.tracing = None
         self.uc.hook_add(UC_HOOK_CODE, self._hook, begin=LOAD, end=self.label_tab)
+        self.apu_log = []           # écritures APU du gestionnaire : (adresse, valeur)
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, self._apu_hook, begin=self.nes_apu, end=self.nes_apu + 31)
         self.uc.reg_write(UC_M68K_REG_SR, 0x2700)
         self.uc.reg_write(UC_M68K_REG_A7, 0x1FFF00)
         self.run(self.t_start)
@@ -104,6 +110,16 @@ class Jag:
             raise RuntimeError(f'erreur runtime {err}, adresse ${self.rd32(self.rt_vars + RT["erraddr"]):08X}')
         if pc != self.t_end:
             raise RuntimeError(f'arrêt en ${pc:06X} (limite d\'instructions ?)')
+
+    def set_stage(self, stage):
+        """Niveau de départ : LDA #$00 en 14:CB13, dans le code recompilé et dans la PRG-ROM (--interp)"""
+        a = self.inv_labels[(14, 0xCB13)]
+        assert self.rd(a, 2) == b'\x70\x00'       # moveq #0,d0
+        self.wr(a, [0x70, stage - 1])
+        self.wr(self.prg_rom + STAGE_PATCH, [stage - 1])
+
+    def _apu_hook(self, uc, access, address, size, value, user):
+        self.apu_log.append((0x4000 + address - self.nes_apu, value & 0xFF))
 
     def _hook(self, uc, address, size, user):
         if self.tracing is None:
@@ -154,6 +170,7 @@ def nt_offset(addr, mirror):
 
 
 def snapshot(nes, cpu):
+    apu, nes.apu_log = nes.apu_log, []          # écritures depuis l'instantané précédent
     return {
         'a': cpu.a, 'x': cpu.x, 'y': cpu.y, 's': cpu.sp, 'p': cpu.p, 'pc': cpu.pc,
         'ram': bytes(nes.ram), 'wram': bytes(nes.wram),
@@ -165,6 +182,7 @@ def snapshot(nes, cpu):
         'scroll': list(nes.scroll), 'w': nes.w, 'vaddr': nes.vaddr, 'oamaddr': nes.oam_addr,
         'vblank': nes.vblank, 'latch': nes.irq_latch, 'irqctrl': nes.irq_ctrl,
         'buttons': nes.buttons, 'shift': nes.shift & 0xFF, 'strobe': nes.strobe,
+        'buttons2': nes.buttons2, 'shift2': nes.shift2, 'apu': apu,
     }
 
 
@@ -200,6 +218,9 @@ def load_state(jag, s):
     jag.var('pad', s['buttons'])
     jag.var('padshift', s['shift'])
     jag.var('padstrobe', s['strobe'])
+    jag.var('pad2', s['buttons2'])
+    jag.var('padshift2', s['shift2'])
+    jag.apu_log.clear()
     jag.var('iflag', 0xFF if s['p'] & 4 else 0)
     jag.var('irqpend', 0)
     uc = jag.uc
@@ -248,23 +269,26 @@ def compare(jag, ref, what):
         diffs.append(f'CHR {chr_} au lieu de {ref["chr"]}')
     if [jag.var('scrollx'), jag.var('scrolly')] != ref['scroll']:
         diffs.append(f'scroll {[jag.var("scrollx"), jag.var("scrolly")]} au lieu de {ref["scroll"]}')
+    if jag.apu_log != ref['apu']:
+        diffs.append(f'son : {[(hex(a), v) for a, v in jag.apu_log]} au lieu de {[(hex(a), v) for a, v in ref["apu"]]}')
     return diffs
 
 
 def reference_run(frames, stage, buttons, on_pair, start=None, per_frame=None):
     """Exécute la ROM ; on_pair(kind, entrée, sortie) pour chaque interruption pure.
-    start : (nes, cpu) d'un état sauvé (pickle de nes_probe) ; per_frame(nes) : avant chaque image"""
+    start : (nes, cpu) d'un état sauvé (pickle de nes_probe) ; per_frame(nes) : à chaque image,
+    juste avant le NMI. Un gestionnaire est presque toujours en cours au début d'une image : les
+    boutons et per_frame changent donc à l'entrée du NMI, avant son instantané. buttons(image) :
+    manette 1, plus manette 2 << 8"""
     nes, cpu = start if start else boot()
     if stage > 1:
         nes.prg = bytearray(nes.prg)
-        nes.prg[14 * 8192 + 0xB14] = stage - 1
+        nes.prg[STAGE_PATCH] = stage - 1
     frame_cycle = 0
     active = None           # ('nmi'|'irq', snapshot d'entrée, S attendu au retour, trace)
     for frame in range(frames):
         if active is None:
-            nes.buttons = buttons(frame)
-        if per_frame:
-            per_frame(nes)
+            nes.buttons = buttons(frame) & 0xFF         # démarrage : NMI pas encore actif
         in_vblank = False
         nmi_wanted = False
         while frame_cycle < CYCLES_PER_FRAME:
@@ -289,6 +313,10 @@ def reference_run(frames, stage, buttons, on_pair, start=None, per_frame=None):
             if active is None:
                 if nmi_wanted:
                     nmi_wanted = False
+                    b = buttons(frame)
+                    nes.buttons, nes.buttons2 = b & 0xFF, b >> 8
+                    if per_frame:
+                        per_frame(nes)
                     entry = snapshot(nes, cpu)
                     active = ('nmi', entry, cpu.sp, [])
                     cpu.nmi()
@@ -328,6 +356,7 @@ def main():
     stage = int(args[1]) if len(args) > 1 else 1
     image = build()
     jag = Jag(image)
+    jag.set_stage(stage)
     print(f'binaire {len(image)} octets, NMI ${jag.nmi_entry:06X}, IRQ ${jag.irq_entry:06X}')
 
     def buttons(f):
@@ -338,11 +367,17 @@ def main():
             return sum(b for f0, b in script if f0 <= f < f0 + 6)
         if any(a.startswith('--state=') for a in sys.argv):
             f += 244                            # partie en cours : tir et déplacements seulement
+        if '--2p' in sys.argv:
+            if 4 <= f < 440:                    # titre : Bas (2 PLAYERS), puis B
+                return BTN_DOWN if 240 <= f < 246 else BTN_B if 265 <= f < 271 else 0
+            pad2 = (BTN_B if f % 6 < 3 else 0) | (BTN_UP if (f // 70) % 2 else BTN_DOWN) | (BTN_A if f % 150 < 4 else 0)
+        else:
+            pad2 = 0
         if f < 244:
             return BTN_START if f in (0, 1, 2, 3) else BTN_B if f in (240, 241, 242, 243) else 0   # B valide (menu modifié)
         b = BTN_B if f % 8 < 4 else 0
         b |= BTN_LEFT if (f // 90) % 2 else BTN_RIGHT
-        return b
+        return b | pad2 << 8
 
     stats = {'nmi': [0, 0], 'irq': [0, 0]}
     shown = [0]
@@ -368,7 +403,7 @@ def main():
     # --state=fichier : départ d'un état sauvé (pickle (nes, cpu) de nes_probe) ;
     # --poke=adr:val,... : écritures en RAM/WRAM au départ ; --lives : vies
     # du joueur 1 ($68) maintenues (scénarios longs, ex. boss)
-    start, per_frame = None, None
+    start, played = None, [0]
     opt = {a.split('=')[0]: a.split('=', 1)[1] for a in sys.argv if a.startswith('--') and '=' in a}
     if '--state' in opt:
         import pickle
@@ -376,12 +411,20 @@ def main():
         for item in filter(None, opt.get('--poke', '').split(',')):
             a, v = (int(x, 16) for x in item.split(':'))
             start[0][a] = v
-    if '--lives' in sys.argv:
-        def per_frame(nes):
+
+    def per_frame(nes):
+        played[0] += nes.ram[0x20] == 4         # mode 4 : partie en cours
+        if '--lives' in sys.argv:
             nes.ram[0x68] = 3
+
     reference_run(frames, stage, buttons, on_pair, start, per_frame)
     for k, (n, bad) in stats.items():
         print(f'{k} : {n} appels, {bad} en échec')
+    print(f'{played[0]} images de jeu')
+    not_played = frames > 500 and '--options' not in sys.argv and not played[0]
+    if not_played:
+        print('la partie n\'a pas démarré : rien de vérifié dans les niveaux')
+    sys.exit(bool(not_played or any(bad for _, bad in stats.values())))
 
 
 if __name__ == '__main__':

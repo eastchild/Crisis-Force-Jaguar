@@ -545,6 +545,20 @@ La Famicom affiche ce niveau sans perte : son PPU construit chaque pixel au bala
 - **JagMCP :** capture du niveau 5 correcte ; niveaux 2 et 7 (2400 images) à 60 images de jeu et 60 affichées par seconde, B = 0 et L = 0 en partie.
 - **`check_hw_rules` :** sans faute. RAM GPU : `gpu_end` = $F03EF0 (272 octets libres).
 
+## Dix-huitième retour : skill du 2026-12-25, tests dans jagrun
+
+Relecture du code avec les règles ajoutées au skill depuis le 17 octobre, puis passage dans `jagrun` (jaguar-tools, temps mesurés sur la console) avec RAM aléatoire et `--audit`.
+
+**Corrigé :**
+- **Arrêt des deux RISC au démarrage** (règle 4, qui demandait l'inverse avant) : le boot ROM laisse le DSP tourner dans la RAM principale. `boot.s` et `Start` écrivent 0 dans `D_CTRL` et `G_CTRL`, puis dans `D_FLAGS` et `G_FLAGS`, avant toute écriture en RAM. Ensuite, un RISC ne s'arrête toujours que lui-même.
+- **File du son (`rt_wr_apu`)** : une écriture isolée du 68000 dans la RAM du DSP peut se perdre quand le bus est chargé (piège signalé par `--audit`). L'entrée et l'index de `dsp_ring` sont relus, et réécrits si besoin.
+
+**Déjà conforme :** INT2 écrit dès l'acquittement (règle 11), vecteurs d'exception (règle 12), BSS effacée (règle 10), liens en `-rq`, deux branches en tête de liste, tailles de code vérifiées, aucune écriture du DSP en RAM principale.
+
+**Fausse alerte de `--audit` :** lecture de pile jamais écrite en PAL. `move sr,-(sp)` lit la case avant de l'écrire (68000).
+
+**Nouvel outil :** `tools/jagrun_stages.py [niveaux] [images] [--snaps=dossier]` : chaque niveau en NTSC et en PAL, RAM aléatoire, pièges, compteurs et captures. `stat_ldrop` y compte environ 25 images au démarrage et au lancement du niveau, 0 ensuite (niveau 2).
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
@@ -552,4 +566,4 @@ La Famicom affiche ce niveau sans perte : son PPU construit chaque pixel au bala
 3. **Mode 2 joueurs** avec deux manettes.
 4. **Retard restant** (≈ 1 % des images) : pointes de travail du jeu lui-même ; pistes : `hle_sprites` (≈ 10 %), code recompilé.
 
-*Document mis à jour : 2026-10-17*
+*Document mis à jour : 2026-12-25*

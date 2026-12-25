@@ -4,6 +4,7 @@ Script de build pour Crisis Force sur Atari Jaguar
 Utilise JagStudio (rmac, rln) pour assembler et linker
 """
 
+import glob
 import os
 import sys
 import subprocess
@@ -24,6 +25,8 @@ SOURCE_DIR = os.path.join(PROJECT_DIR, 'source')
 INCLUDE_DIR = os.path.join(PROJECT_DIR, 'include')
 OUTPUT_DIR = os.path.join(PROJECT_DIR, 'output')
 TOOLS_DIR = os.path.join(PROJECT_DIR, 'tools')
+sys.path.insert(0, TOOLS_DIR)
+import rom_path  # noqa: E402
 
 # Fichiers sources
 # main.s inclut gpu.s (.gpu) et dsp.s (.dsp) : seul main.s est assemblé.
@@ -37,8 +40,7 @@ SOURCE_FILES = [
 
 # Options de build de test :
 #   --autotest : partie lancée sans écran titre, tir et déplacements automatiques
-#   --snddebug : le score affiche le nombre d'échantillons produits par le DSP / 256
-DEFINES = [name for flag, name in (('--autotest', 'AUTOTEST'), ('--snddebug', 'SNDDEBUG'), ('--jagdebug', 'JAGDEBUG'), ('--noraster', 'NORASTER'), ('--perfhud', 'PERFHUD'), ('--noedgemask', 'NOEDGEMASK'), ('--pillarbox', 'PILLARBOX'), ('--diagol', 'DIAGOL'), ('--nodraw', 'NODRAW'), ('--norowsig', 'NOROWSIG'), ('--oldtile', 'OLDTILE'))
+DEFINES = [name for flag, name in (('--autotest', 'AUTOTEST'), ('--jagdebug', 'JAGDEBUG'), ('--noraster', 'NORASTER'), ('--perfhud', 'PERFHUD'), ('--noedgemask', 'NOEDGEMASK'), ('--pillarbox', 'PILLARBOX'), ('--diagol', 'DIAGOL'), ('--nodraw', 'NODRAW'), ('--norowsig', 'NOROWSIG'), ('--oldtile', 'OLDTILE'))
            if flag in sys.argv]
 if 'NODRAW' in DEFINES and 'PERFHUD' not in DEFINES:
     DEFINES.append('PERFHUD')          # --nodraw : HUD de mesure inclus
@@ -194,14 +196,6 @@ def link_files(obj_files):
     return True
 
 
-def convert_to_bin():
-    """Le binaire brut est produit par rln (link_files)"""
-    if os.path.exists(OUTPUT_BIN):
-        log(f'Binaire brut: {OUTPUT_BIN}')
-        return True
-    return False
-
-
 def make_cartridge():
     """Image de cartouche .j64 (4 Mo) : en-tête Univ.bin, amorçage en $802000
     (source/boot.s) qui recopie le programme rangé en $802100 vers $4000"""
@@ -236,20 +230,6 @@ def make_cartridge():
     return True
 
 
-def generate_symbols():
-    """Génère un fichier de symboles"""
-    log('Génération du fichier de symboles...')
-    
-    # Le listing de main.s contient aussi le code GPU/DSP inclus
-    symbol_file = os.path.join(OUTPUT_DIR, 'CrisisForce.sym')
-    lst_file = os.path.join(OUTPUT_DIR, 'main.lst')
-    if os.path.exists(lst_file):
-        shutil.copy2(lst_file, symbol_file)
-    
-    log(f'Fichier de symboles généré: {symbol_file}')
-    return True
-
-
 def get_rom_size():
     """Affiche la taille de la ROM"""
     if os.path.exists(OUTPUT_ROM):
@@ -277,13 +257,28 @@ def generated_files():
             os.path.join(INCLUDE_DIR, 'nes', 'chr.bin')]
 
 
+def generated_up_to_date():
+    """Fichiers générés tous présents et plus récents que ce dont ils dépendent"""
+    outputs = generated_files()
+    if not all(os.path.exists(f) for f in outputs):
+        return False
+    assets = os.path.join(PROJECT_DIR, 'assets')
+    inputs = [os.path.join(TOOLS_DIR, 'recomp6502.py'), os.path.join(TOOLS_DIR, 'rom_patches.py'),
+              os.path.join(assets, 'irq_code.json')]
+    inputs += glob.glob(os.path.join(assets, 'trace', '*.json'))
+    rom = rom_path.find_rom()
+    if rom:
+        inputs.append(rom)
+    return max(map(os.path.getmtime, inputs)) <= min(map(os.path.getmtime, outputs))
+
+
 def recompile():
     """Recompilation du code 6502 de la ROM (tools/recomp6502.py) : nes_code.s, prg.bin,
-    chr.bin. Faite si l'un d'eux manque, ou avec --recomp."""
-    if '--recomp' not in sys.argv and all(os.path.exists(f) for f in generated_files()):
+    chr.bin. Faite si l'un d'eux manque ou est périmé, ou avec --recomp."""
+    if '--recomp' not in sys.argv and generated_up_to_date():
         return True
     log('Recompilation du code 6502 (tools/recomp6502.py)...')
-    result = subprocess.run([sys.executable, os.path.join(TOOLS_DIR, 'recomp6502.py')],
+    result = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(TOOLS_DIR, 'recomp6502.py')],
                             capture_output=True, text=True, encoding='utf-8', errors='replace')
     out = (result.stdout + result.stderr).strip().splitlines()
     for line in out[:3]:
@@ -297,7 +292,7 @@ def recompile():
 def check_hw_rules():
     """Règle 1 du matériel : le 68000 n'accède à la RAM / aux registres GPU-DSP
     qu'en move.l (tools/check_hw_rules.py, désassemblage capstone)"""
-    result = subprocess.run([sys.executable, os.path.join(PROJECT_DIR, 'tools', 'check_hw_rules.py'), OUTPUT_DIR],
+    result = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(TOOLS_DIR, 'check_hw_rules.py'), OUTPUT_DIR],
                             capture_output=True, text=True, encoding='utf-8', errors='replace')
     for line in result.stdout.splitlines():
         log(line, error=result.returncode != 0)
@@ -341,11 +336,6 @@ def main():
         log('Build échoué: erreur de linkage', error=True)
         return False
     
-    # Convertir
-    if not convert_to_bin():
-        log('Build échoué: erreur de conversion', error=True)
-        return False
-
     if not make_cartridge():
         log('Build échoué: erreur de création de la cartouche', error=True)
         return False
@@ -354,9 +344,6 @@ def main():
         log('Build échoué: accès 68000 non conforme à la RAM / aux registres GPU-DSP', error=True)
         return False
 
-    # Générer les symboles
-    generate_symbols()
-    
     # Afficher la taille
     get_rom_size()
     
@@ -375,5 +362,6 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(errors='replace')   # sortie redirigée : cp1252 sous Windows
     success = main()
     sys.exit(0 if success else 1)

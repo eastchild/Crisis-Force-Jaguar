@@ -1624,6 +1624,9 @@ def main():
     rc.discover()
     rc.build_cfg()
     lines, errors = generate(rc)
+    if errors:                          # rien n'est écrit : build.py refera la recompilation
+        print('\n'.join(rc.warnings))
+        sys.exit(f'{errors} instruction(s) non traduite(s)')
     os.makedirs(os.path.dirname(PRG_BIN), exist_ok=True)
     with open(PRG_BIN, 'wb') as f:
         f.write(rc.prg)
@@ -1632,7 +1635,7 @@ def main():
     with open(OUT_PATH, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
     traced = sum(1 for i in rc.insns.values() if i.traced)
-    print(f'{len(rc.insns)} instructions ({traced} tracées), {len(lines)} lignes, {errors} erreurs')
+    print(f'{len(rc.insns)} instructions ({traced} tracées), {len(lines)} lignes')
     print(f'E/S lues : {sorted(set(v for m, v in rc.io_reads))}')
     print(f'E/S écrites : {sorted(set(hex(v) for m, v in rc.io_writes))}')
     print(f'sauts dynamiques : {sorted(hex(a) for a in rc.dyn_jumps)}')

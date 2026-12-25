@@ -6,7 +6,7 @@ réel du programme simulé par jag_sim.py.
 Le programme est exécuté N frames dans le simulateur ; la RAM (2 Mo) est
 recopiée dans l'émulateur RISC avec le code GPU en G_RAM, puis un rendu est
 lancé (gpu_busy = 1) jusqu'à ce que le GPU le termine. Le blitter est émulé
-pour le remplissage (effacement des calques). L'image composée (bandes de
+par jrisc.py (effacement des calques). L'image composée (bandes de
 décor + calques de sprites + CLUT) est écrite en PNG.
 
 Usage : python gpu_test.py [frames] [png]
@@ -24,18 +24,6 @@ from nes_probe import NES_RGB
 
 G_RAM = 0xF03000
 G_FLAGS = 0xF02100
-B_CMD = 0xF02238
-A1_BASE = 0xF02200
-
-
-def blitter_fill(mem):
-    """Remplissage A1 (PATDSEL) : B_COUNT lignes x pixels 8 bits, pas de 256"""
-    base = mem.r32(A1_BASE)
-    count = mem.r32(0xF0223C)
-    lines, pixels = count >> 16, count & 0xFFFF
-    for y in range(lines):
-        a = base + y * 256
-        mem.data[a:a + pixels] = bytes(pixels)
 
 
 def main():
@@ -52,14 +40,10 @@ def main():
     code = image[syms['GPUCode'] - 0x4000:syms['GPUCodeEnd'] - 0x4000]
     mem.data[G_RAM:G_RAM + len(code)] = code
     mem.w32(syms['gpu_busy'], 1)
-    mem.w32(syms['gpu_copy_busy'], 1)
     gpu = JRisc(mem, G_RAM, G_FLAGS)
     gpu.pc = syms['gpu_start']
     for n in range(20_000_000):
         gpu.step()
-        if mem.r32(B_CMD) & 1 == 0 and mem.r32(B_CMD) != 0:
-            blitter_fill(mem)
-            mem.w32(B_CMD, 1)
         if mem.r32(syms['gpu_busy']) == 0:
             break
     else:

@@ -2,21 +2,21 @@
 """
 Couverture du code 6502 de Crisis Force, pour la recompilation statique.
 
-ExÃ©cute la ROM (nes_probe.py) dans plusieurs scÃ©narios (Ã©cran titre et dÃ©mos,
+Exécute la ROM (nes_probe.py) dans plusieurs scénarios (écran titre et démos,
 chaque niveau avec un joueur invincible qui tire, change de forme et lance des
-bombes, mort et continue) et relÃ¨ve :
-  - chaque instruction exÃ©cutÃ©e : (banque, adresse) ;
+bombes, mort et continue) et relève :
+  - chaque instruction exécutée : (banque, adresse) ;
   - les cibles des sauts indirects JMP ($xxxx) et des retours RTS/RTI qui
-    ne reviennent pas juste aprÃ¨s leur JSR (tables de sauts) ;
-  - les banques prÃ©sentes dans chaque fenÃªtre ($8000/$A000/$C000) lors des
-    accÃ¨s en lecture aux donnÃ©es de la PRG-ROM ;
-  - les cycles 6502 consommÃ©s par frame (estimation de charge).
+    ne reviennent pas juste après leur JSR (tables de sauts) ;
+  - les banques présentes dans chaque fenêtre ($8000/$A000/$C000) lors des
+    accès en lecture aux données de la PRG-ROM ;
+  - les cycles 6502 consommés par frame (estimation de charge).
 
 Usage :
-    python nes_trace.py <sortie.json> [scÃ©nario ...]
-    scÃ©narios : title, stage1 ... stage7, death   (dÃ©faut : tous)
+    python nes_trace.py <sortie.json> [scénario ...]
+    scénarios : title, stage1 ... stage7, death   (défaut : tous)
 
-Les patchs (choix du niveau, invincibilitÃ©) ne servent qu'au traÃ§age.
+Les patchs (choix du niveau, invincibilité) ne servent qu'au traçage.
 """
 
 import json
@@ -27,7 +27,7 @@ from collections import defaultdict
 
 from nes_probe import NES, BTN_A, BTN_B, BTN_START, BTN_SELECT, BTN_LEFT, BTN_RIGHT, BTN_UP, BTN_DOWN, boot, run_frames
 
-STAGE_PATCH = 14 * 8192 + 0xB14     # LDA #$00 ; STA $59 (nouvelle partie) -> niveau de dÃ©part
+STAGE_PATCH = 14 * 8192 + 0xB14     # LDA #$00 ; STA $59 (nouvelle partie) -> niveau de départ
 PLAYER_HP = 0x6658                  # niveau de puissance / vie du joueur 1 (case 0)
 LIVES = 0x68
 STAGE = 0x59
@@ -35,9 +35,9 @@ STAGE = 0x59
 
 class Tracer:
     def __init__(self):
-        self.code = defaultdict(set)          # banque -> adresses exÃ©cutÃ©es
+        self.code = defaultdict(set)          # banque -> adresses exécutées
         self.indirect = defaultdict(set)      # (banque, pc) -> cibles
-        self.data_banks = defaultdict(set)    # (banque, pc) -> (fenÃªtre, banque lue)
+        self.data_banks = defaultdict(set)    # (banque, pc) -> (fenêtre, banque lue)
         self.frame_cycles = []
 
     def attach(self, nes, cpu):
@@ -54,7 +54,7 @@ class Tracer:
             tracer.code[bank].add(pc)
             r = orig_step(self_cpu)
             npc = self_cpu.pc
-            # JMP (ind), RTS, RTI : on note la destination rÃ©elle
+            # JMP (ind), RTS, RTI : on note la destination réelle
             if op in (0x6C, 0x60, 0x40):
                 nb = nes.prg_bank_for((npc - 0x8000) >> 13) if npc >= 0x8000 else -1
                 tracer.indirect[(bank, pc)].add((nb, npc))
@@ -66,7 +66,7 @@ class Tracer:
             if addr >= 0x8000 and state['pc'] >= 0x8000:
                 slot = (addr - 0x8000) >> 13
                 pslot = (state['pc'] - 0x8000) >> 13
-                # lecture de donnÃ©es hors de l'instruction en cours
+                # lecture de données hors de l'instruction en cours
                 if not (state['pc'] <= addr < state['pc'] + 3):
                     tracer.data_banks[(state['bank'], state['pc'])].add((slot, self_nes.prg_bank_for(slot)))
             return orig_get(self_nes, addr)
@@ -102,14 +102,14 @@ def start_buttons(frame):
 
 
 def play_buttons(frame):
-    """Tir continu, dÃ©placements, changement de forme, bombe de temps en temps"""
+    """Tir continu, déplacements, changement de forme, bombe de temps en temps"""
     if frame < 244:
         return start_buttons(frame)
     b = BTN_B if frame % 8 < 4 else 0
     phase = (frame // 100) % 4
     b |= (BTN_LEFT, BTN_UP, BTN_RIGHT, BTN_DOWN)[phase]
     if frame % 700 == 350:
-        b |= BTN_A                    # changement de forme (tir relÃ¢chÃ©)
+        b |= BTN_A                    # changement de forme (tir relâché)
         b &= ~BTN_B
     if frame % 1500 == 1000:
         b |= BTN_A | BTN_B            # bombe : forme + tir
@@ -127,7 +127,7 @@ def run_scenario(name, tracer, max_frames):
         nes.prg[STAGE_PATCH] = target_stage
         keep_alive = True
     elif name == 'title':
-        buttons = lambda f: 0          # Ã©cran titre puis dÃ©mos
+        buttons = lambda f: 0          # écran titre puis démos
     elif name == 'death':
         buttons = lambda f: start_buttons(f) if f < 244 else (BTN_START if f % 600 < 2 and f > 3000 else 0)
     elif name == 'fullgame':
@@ -170,7 +170,7 @@ def run_scenario(name, tracer, max_frames):
             print(f'  fullgame : frame {frame}, niveau {nes.ram[STAGE]}', flush=True)
         if target_stage is not None and st['cleared'] is None and nes.ram[STAGE] == target_stage + 1:
             st['cleared'] = frame
-            print(f'  {name}: niveau terminÃ© Ã  la frame {frame}', flush=True)
+            print(f'  {name}: niveau terminé à la frame {frame}', flush=True)
         if frame % 1000 == 0:
             print(f'  {name}: frame {frame}, niveau {nes.ram[STAGE]}, {time.time() - t0:.0f} s', flush=True)
 
@@ -194,7 +194,7 @@ def main():
         with open(out, 'w') as f:
             json.dump(tracer.to_json(), f)
         total = sum(len(v) for v in tracer.code.values())
-        print(f'{name}: terminÃ© (fin de niveau : {cleared}), {total} instructions couvertes', flush=True)
+        print(f'{name}: terminé (fin de niveau : {cleared}), {total} instructions couvertes', flush=True)
 
 
 if __name__ == '__main__':
