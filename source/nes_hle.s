@@ -142,8 +142,21 @@ hle_sprites:
 .lfc:
     move.l  d4,(a0)+
     dbra    d3,.lfc
+    .if ^^defined RT_JAGUAR
+    st      hle_isig                   ; ordre de l'introduction à refaire
+    .endif
 .lkey:
     move.l  d6,-(sp)
+    .if ^^defined RT_JAGUAR
+    ;; Introduction ($20 = $21 = 1) : gros objets devant les petits. Le jeu change
+    ;; à chaque image la première entrée OAM ($6740), donc les priorités : deux
+    ;; objets qui se croisent se mélangeaient. Ici, première entrée fixe et objets
+    ;; dessinés par nombre de pièces décroissant ; rt_wr_4014 (hle_order) range
+    ;; l'OAM affichée dans cet ordre.
+    cmpi.w  #$0101,ZP+$20(a5)
+    seq     hle_order
+    beq     .lintro
+    .endif
     moveq   #0,d7                      ; $0A
     ;; ($08 ne change qu'en dessinant : testé après chaque objet dessiné)
 .lscan:
@@ -241,6 +254,74 @@ hle_sprites:
     tst.b   d0
     addq.w  #2,a2
     rts
+
+    .if ^^defined RT_JAGUAR
+.lintro:
+    movea.l a4,a3                      ; mêmes objets qu'à l'image précédente ?
+    lea     hle_isig,a0
+    moveq   #13,d3
+.lic:
+    cmpm.l  (a3)+,(a0)+
+    dbne    d3,.lic
+    bne.s   .lisort
+    cmpm.w  (a3)+,(a0)+
+    beq.s   .lidraw
+.lisort:                               ; tri par insertion : (pièces << 8) | objet
+    movea.l a4,a3
+    lea     hle_isig,a0
+    moveq   #13,d3
+.lis1:
+    move.l  (a3)+,(a0)+
+    dbra    d3,.lis1
+    move.w  (a3)+,(a0)+
+    move.l  #hle_iord,d6               ; fin de la liste
+    moveq   #0,d7
+.lis2:
+    move.b  (a4,d7.w),d3
+    beq.s   .lis5
+    bsr     .lmaddr
+    moveq   #0,d4
+    move.b  (a3),d4
+    lsl.w   #8,d4
+    movea.l d6,a0
+.lis3:
+    cmpa.l  #hle_iord,a0
+    beq.s   .lis4
+    move.w  -2(a0),d5
+    move.w  d5,d0
+    clr.b   d0
+    cmp.w   d4,d0
+    bcc.s   .lis4
+    move.w  d5,(a0)
+    subq.l  #2,a0
+    bra.s   .lis3
+.lis4:
+    move.b  d7,d4
+    move.w  d4,(a0)
+    addq.l  #2,d6
+.lis5:
+    addq.b  #1,d7
+    cmpi.b  #$3A,d7
+    bcs.s   .lis2
+    movea.l d6,a0
+    clr.w   (a0)                       ; fin (aucun objet n'a 0 pièce)
+.lidraw:
+    moveq   #$40,d2
+    moveq   #0,d1
+    move.l  #hle_iord,hle_iptr
+.lid1:
+    movea.l hle_iptr,a0
+    moveq   #0,d7
+    move.w  (a0)+,d7
+    beq     .lsend
+    andi.w  #$FF,d7
+    move.l  a0,hle_iptr
+    move.b  (a4,d7.w),d3
+    bsr     .lmeta
+    tst.b   d2
+    bne.s   .lid1
+    bra     .lfull
+    .endif
 
 ;; Clignotement ($1A, boss...) : les objets 2-$1F sautés à cette image sont
 ;; dessinés dans hle_xoam (affichage seulement, ajouté à l'OAM par rt_wr_4014).

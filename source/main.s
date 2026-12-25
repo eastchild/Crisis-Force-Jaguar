@@ -709,6 +709,7 @@ RefreshOL:
     .if ^^defined DIAGOL
     move.w  #$FFC0,CLUT+(254*2)        ; magenta (grille de diagnostic)
     .endif
+    move.l  strip_low,strip_obj+4      ; HEIGHT du cache noir
     movea.l ol_master,a0
     lea     ObjectList,a1
     tst.b   ol_full
@@ -1268,16 +1269,36 @@ BuildObjectList:
     ;; Deux branches de tête : toujours les mêmes, écrites une fois par tampon
     tst.l   4(a0)
     bne.s   .lhead
-    ;; +0 : si VC dépasse la fin de l'image -> STOP (évite que l'OP ne
+    ;; Cache noir : au-dessus et au-dessous de l'image (24 lignes de chaque côté
+    ;; en PAL), les branches y mènent, puis STOP ; sinon ces lignes prennent la
+    ;; couleur de fond de la NES (BG). YPOS 0, HEIGHT 1023 (remise à chaque VBL),
+    ;; 320 pixels opaques à 1 bpp depuis XPOS 0, INDEX -> CLUT 252 (noir)
+    move.l  #ObjectList+OL_STOP,d0
+    lsr.l   #3,d0
+    move.l  d0,d1
+    lsr.l   #8,d1
+    move.l  #strip_bmp,d2
+    lsl.l   #8,d2
+    or.l    d1,d2                      ; DATA, LINK bits 8-18
+    lea     strip_obj,a1
+    move.l  d2,(a1)+
+    moveq   #24,d1
+    lsl.l   d1,d0                      ; LINK bits 0-7
+    ori.l   #1023<<14,d0
+    move.l  d0,(a1)+
+    move.l  d0,strip_low
+    move.l  #(1<<16)|($7E<<6),(a1)+    ; RELEASE, INDEX
+    move.l  #(5<<28)|(1<<15),(a1)      ; 5 phrases, DWIDTH = 0
+    ;; +0 : si VC dépasse la fin de l'image -> cache (évite aussi que l'OP ne
     ;; réaffiche le haut des bitmaps après la reconstruction)
-    lea     ObjectList+OL_STOP,a1
+    lea     strip_obj,a1
     move.w  a_ypos,d0
-    add.w   #NES_HEIGHT*2,d0
+    add.w   #(NES_HEIGHT*2)-1,d0
     moveq   #2,d1
     bsr     WriteBranch
-    ;; +8 : si VC est avant le haut de l'image -> STOP (l'OP ne parcourt pas
+    ;; +8 : si VC est avant le haut de l'image -> cache (l'OP ne parcourt pas
     ;; la liste au-dessus de l'image), sinon objet suivant (+16)
-    lea     ObjectList+OL_STOP,a1
+    lea     strip_obj,a1
     move.w  a_ypos,d0
     moveq   #1,d1
     bsr     WriteBranch
@@ -2213,6 +2234,10 @@ ObjectListM0:   ds.l    (OL_STOP/4)+2  ; listes maîtresses (affichée / en pré
     .qphrase
 ObjectListM1:   ds.l    (OL_STOP/4)+2
     .long
+    .qphrase
+strip_obj:      ds.l    4              ; cache noir au-dessus / au-dessous de l'image
+strip_bmp:      ds.l    10             ; ses 320 pixels à 1 bpp (à zéro)
+strip_low:      ds.l    1              ; sa phrase 0, bits 0-31 (HEIGHT neuf)
     .phrase
 edge_mask:      ds.l    2              ; 8 pixels de couleur 255 (cache du bord droit)
 

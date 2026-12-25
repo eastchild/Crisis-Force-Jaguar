@@ -605,6 +605,28 @@ Pas de jeu pour 150 champs NTSC (`jagrun`) :
 
 **Vérification :** introduction recapturée dans jagrun ; dans la scène des portraits, seules ces deux lignes changent.
 
+## Vingt et unième retour : bandes colorées en PAL
+
+En PAL, l'écran montre 24 lignes au-dessus et 24 au-dessous de l'image NES. Elles prenaient la couleur de fond du jeu (rouge pendant les portraits, bleu dans la ville), car les branches de tête de la liste d'objets menaient directement au STOP et laissaient voir `BG`.
+
+**Correction** (`BuildObjectList`, `RefreshOL`) : ces branches mènent maintenant à un objet noir (`strip_obj`, 1 bpp, 320 pixels, CLUT 252), puis au STOP. La seconde branche est prise une demi-ligne plus tôt, sinon la première ligne sous l'image gardait la couleur. En NTSC, la ligne juste au-dessus de l'image devient noire aussi. Les côtés, hors de l'image, gardent la couleur de fond, comme sur la NES.
+
+**Essayé et abandonné :** laisser `BG` noir et dessiner la couleur de fond par un objet sous toute l'image. L'OP prend alors du bus sur les 240 lignes : essaims à 127 pas pour 150 champs au lieu de 146. `VDB` / `VDE` ne conviennent pas : `VDE` doit rester à `$FFFF` (défaut matériel).
+
+## Vingt-deuxième retour : gros sprites devant les petits dans l'introduction
+
+**Défaut du jeu d'origine :** la première entrée OAM change à chaque image (`$6740` += `$44`), donc la priorité aussi. Quand deux nuages se croisent, ou une petite boule et un crabe, ils se mélangent en clignotant.
+
+**Changement, dans l'introduction seulement** (`$20` = `$21` = 1 ; la démo de jeu a `$21` = 2) : `hle_sprites` (`.lintro`) dessine les objets par nombre de pièces décroissant, à partir d'une entrée fixe, et `rt_wr_4014` range l'OAM affichée dans l'ordre du dessin. L'ordre (`hle_iord`) n'est recalculé que si la liste des objets (`$6000`-`$6039`) change. Tailles : boss 8 pièces, gros nuages 6 et 5, nuage moyen 3, crabes et petits nuages 2, le reste 1. Au plus 62 entrées sur 64 : aucun sprite perdu.
+
+**Essayé et abandonné :** trier les 64 entrées à chaque image (scène des ennemis : 147 → 100 pas pour 150 champs). Avec l'ordre gardé : 145 → 141 au pire.
+
+**Limite :** les morceaux coupés par le bord haut ou gauche (`hle_xedge`) restent derrière tous les autres.
+
+Ce code n'existe que dans la cartouche (`RT_JAGUAR`) : `recomp_test` compare toujours la routine d'origine.
+
+**Vérifications (bandes PAL et ordre des sprites) :** jagemu en NTSC et PAL ; JagMCP en NTSC (retard identique avant et après sur 3300 images) et, pour les bandes, avec une cartouche forcée en PAL ; `recomp_test` à 0 échec ; `jagrun_stages` niveaux 1 à 7 sans erreur (niveau 2 PAL : retard 51 → 60 sur 820 images, les autres à quelques images près).
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.

@@ -594,6 +594,18 @@ rt_wr_4014:
     ;; le GPU
     movem.l d0-d2/d6,-(sp)
     move.l  #$FFFFE7FF,d5
+    tst.b   hle_order
+    beq     .lplain
+    ;; introduction : entrées dans l'ordre du dessin ($44 en $44), gros objets devant
+OAM_OFS set 0
+    .rept   64
+    move.l  OAM_OFS(a0),d0
+    and.l   d5,d0
+    move.l  d0,(a1)+
+OAM_OFS set (OAM_OFS+$44)&$FF
+    .endr
+    bra     .lcopied
+.lplain:
     .rept   16
     movem.l (a0)+,d0-d2/d6
     and.l   d5,d0
@@ -603,6 +615,7 @@ rt_wr_4014:
     movem.l d0-d2/d6,(a1)
     lea     16(a1),a1
     .endr
+.lcopied:
     movem.l (sp)+,d0-d2/d6
     move.w  hle_hud,oam_hud            ; entrées du HUD de cette page (TakeSnapshot)
     ;; Objets que le jeu fait clignoter (une image sur deux, limite NES de 8
@@ -1201,6 +1214,10 @@ nes_vram:       ds.b    4096           ; 4 nametables logiques (miroir appliqué
 nes_oam:        ds.b    256
 nes_palette:    ds.b    32
 nes_apu:        ds.b    32             ; $4000-$401F
+hle_iptr:       ds.l    1              ; introduction : objet suivant de hle_iord
+hle_isig:       ds.b    $3A            ; ses objets ($6000-$6039) au dernier tri
+hle_iord:       ds.w    $3A+1          ; ses objets triés : (pièces << 8) | objet, 0 = fin
+hle_order:      ds.b    2              ; OAM à afficher dans l'ordre du dessin (introduction)
 hle_xoam:       ds.b    256            ; sprites des objets que le jeu fait clignoter (hle_sprites)
     .long
 hle_mcache:     ds.l    512            ; par métasprite (hle_sprites) : adresse des données (0 = à chercher), dy maximal (.w)

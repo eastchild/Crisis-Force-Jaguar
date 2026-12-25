@@ -1,6 +1,6 @@
 # Relais : état du projet au 2026-12-25
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingtième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-deuxième retour »).
 
 ## Où on en est
 
@@ -14,7 +14,6 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 2. **Matériel réel** : jamais essayé.
 3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
 4. **Retard restant en jeu**, mesuré dans jagrun (NTSC, 900 champs, démarrage compris) : 48 à 98 images selon le niveau. La NES ralentit aussi, donc zéro n'est pas le but. Pistes : `hle_sprites`, copie de l'OAM (`rt_wr_4014`), `WriteBitmap8At`.
-5. **PAL** : des bandes de la couleur du fond se voient au-dessus et au-dessous de l'image (visible dans l'introduction). Pas corrigé : déplacer VDB/VDE touche au départ de la liste d'objets.
 
 ## Pièges à connaître
 
@@ -23,6 +22,7 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 - **Registres :** le code 68000 interruptible (`PrebuildOL`, `hle_*`) garde a2, a4, a5 et a6 au contexte 6502. Une IRQ les reprend ; un oubli a déjà figé le jeu.
 - **NMI abrégé** (`$24` ≠ 0) : son image n'est pas affichée (`nmi_late`). `stat_drawn` plus petit que `stat_nmi` est donc normal quand le jeu est en retard.
 - **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
+- **Coût de l'OP :** un objet de plus sur toute l'image ralentit le jeu (essaims : 146 → 127 pas pour 150 champs). Le cache noir (`strip_obj`) ne sert donc que hors de l'image.
 - **Pointeurs :** ne rien ranger dans l'octet haut. Le 68000 l'ignore, Unicorn (`recomp_test`) non.
 - **rmac :** pas de priorité des opérateurs, tout est calculé de gauche à droite.
 
@@ -50,6 +50,6 @@ Les scripts utilisés étaient temporaires et ne sont pas dans le dépôt. La m�
 3. **Alignement :** cumul du compteur d'images du jeu (`$23`) depuis le début de la ville, puis la meilleure image voisine. La capture Jaguar est décalée d'un pixel à gauche et d'une ligne vers le bas.
 4. **Couleurs :** les deux palettes diffèrent ; associer chaque couleur NES à la couleur Jaguar la plus fréquente aux mêmes pixels.
 
-Les lignes rouges juste au-dessus et juste au-dessous du portrait de la fille existent sur la NES ; elles sont corrigées exprès dans `tools/rom_patches.py`, donc cet écart est normal.
+Les lignes rouges juste au-dessus et juste au-dessous du portrait de la fille existent sur la NES ; elles sont corrigées exprès dans `tools/rom_patches.py`, donc cet écart est normal. De même, l'ordre des sprites de l'introduction (gros devant les petits) diffère exprès de la NES.
 
 Ne pas corriger : les limites entre zones que MAME montre une ligne plus tôt, les débris de l'explosion (hasard), les sprites coupés au bord de l'écran (voulu).
