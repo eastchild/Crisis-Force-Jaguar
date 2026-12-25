@@ -56,7 +56,12 @@ rt_vset         equ 95          ; .b v rechargé pendant l'IRQ courante (effet d
 rt_pdirty       equ 96          ; .b état PPU des bandes modifié ($2000/$2005/$2006, banques CHR)
 rt_pvc          equ 98          ; .w instant d'effet NES (1/16 ligne depuis l'IRQ) des écritures PPU
 rt_pvc0         equ 100         ; .w non nul : écritures PPU chronométrées dans cette IRQ
-RT_VARS_SIZE    equ 102
+rt_pvlim        equ 102         ; .w dernier instant (1/16) sur la même ligne que le groupe rt_pvc
+rt_hleptr       equ 104         ; .w ... adresse 6502 de ses données
+rt_hleadr       equ 106         ; .w ... dernière adresse convertie (.lhost)
+rt_hlejobj      equ 108         ; .w ... dernier objet dont les données continuent ailleurs (rt_hleptr)
+rt_hlekey       equ 110         ; .l + .w : banques et table du niveau de hle_mcache
+RT_VARS_SIZE    equ 116
 
 ;; Codes d'erreur (rt_error)
 RTE_GEN         equ 2           ; instruction non traduite
@@ -281,32 +286,41 @@ rt_wr_none:
 ;; écrite est dans d0-d2).
 rt_ppu_time:
     move.w  a3,d5
-    move.w  d5,d3
     lsl.w   #3,d5
-    add.w   d3,d5
+    add.w   a3,d5
     lsr.w   #6,d5                      ; cycles -> 1/16 de ligne (16/113,67 ~ 9/64)
     add.w   d5,d4
     tst.w   rt_pvc0(a6)
-    bne.s   .lnext
-    st      rt_pvc0(a6)                ; premier groupe de l'IRQ
-    move.w  d4,rt_pvc(a6)
-    rts
-.lnext:
+    beq.s   .lfirst
     .if ^^defined RT_JAGUAR
-    move.w  rt_pvc(a6),d5
-    move.w  irq_cur16,d3
-    add.w   d3,d5
-    lsr.w   #4,d5                      ; ligne du groupe en attente
-    add.w   d4,d3
-    lsr.w   #4,d3                      ; ligne de cette écriture
-    cmp.w   d5,d3
-    bhi     jag_ppu_split              ; plus tardive : bande du groupe, nouveau groupe
+    cmp.w   rt_pvlim(a6),d4
+    bhi.s   .lsplit                    ; ligne plus tardive
     .endif
     cmp.w   rt_pvc(a6),d4
     bls.s   .lr
     move.w  d4,rt_pvc(a6)
 .lr:
     rts
+.lfirst:
+    st      rt_pvc0(a6)                ; premier groupe de l'IRQ
+    move.w  d4,rt_pvc(a6)
+    .if ^^defined RT_JAGUAR
+    move.w  irq_cur16,d3
+    add.w   d3,d4
+    ori.w   #15,d4
+    sub.w   d3,d4
+    move.w  d4,rt_pvlim(a6)
+    rts
+.lsplit:
+    ;; bande du groupe en attente (d5 = sa ligne), nouveau groupe
+    move.w  irq_cur16,d3
+    move.w  d3,d5
+    add.w   rt_pvc(a6),d5
+    lsr.w   #4,d5
+    bra     jag_ppu_split
+    .else
+    rts
+    .endif
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Ligne KEY de l'écran OPTION (ROM modifiée, tools/rom_patches.py) : 6
@@ -578,12 +592,18 @@ rt_wr_4014:
     ;; copie déroulée (256 octets) ; bits 3-4 des attributs (inutilisés par
     ;; la NES) effacés : réservés aux morceaux au bord (Y / X négatifs) pour
     ;; le GPU
+    movem.l d0-d2/d6,-(sp)
     move.l  #$FFFFE7FF,d5
-    .rept   64
-    move.l  (a0)+,d4
-    and.l   d5,d4
-    move.l  d4,(a1)+
+    .rept   16
+    movem.l (a0)+,d0-d2/d6
+    and.l   d5,d0
+    and.l   d5,d1
+    and.l   d5,d2
+    and.l   d5,d6
+    movem.l d0-d2/d6,(a1)
+    lea     16(a1),a1
     .endr
+    movem.l (sp)+,d0-d2/d6
     move.w  hle_hud,oam_hud            ; entrées du HUD de cette page (TakeSnapshot)
     ;; Objets que le jeu fait clignoter (une image sur deux, limite NES de 8
     ;; sprites par ligne) : leurs sprites (hle_sprites, .lextra) occupent les
@@ -956,6 +976,20 @@ rt_run_irq:
     jsr     jag_raster_post            ; changement d'état en cours d'image ?
     .endif
     move.b  (sp)+,rt_iflag(a6)
+    .if ^^defined RT_JAGUAR
+    ;; IRQ arrivée pendant ce gestionnaire (jag_int, pit_held) : part au RTI
+    bne.s   .lnopend
+    btst    #1,rt_irqctrl(a6)
+    beq.s   .lnopend
+    tst.b   rt_irqpend(a6)
+    beq.s   .lnopend
+    sf      rt_irqpend(a6)
+    move.b  (sp)+,rt_ip(a6)
+    move.w  (sp)+,ccr
+    movem.l (sp)+,d0-d7/a0-a6
+    bra     rt_run_irq
+.lnopend:
+    .endif
     move.b  (sp)+,rt_ip(a6)
     move.w  (sp)+,ccr
     movem.l (sp)+,d0-d7/a0-a6
@@ -1168,7 +1202,8 @@ nes_oam:        ds.b    256
 nes_palette:    ds.b    32
 nes_apu:        ds.b    32             ; $4000-$401F
 hle_xoam:       ds.b    256            ; sprites des objets que le jeu fait clignoter (hle_sprites)
-hle_zpsave:     ds.b    32             ; page zéro $00-$1F préservée pendant leur dessin
+    .long
+hle_mcache:     ds.l    512            ; par métasprite (hle_sprites) : adresse des données (0 = à chercher), dy maximal (.w)
 hle_hud:        ds.b    2              ; entrées du HUD dans la page OAM construite (départ, nombre)
 oam_hud:        ds.b    2              ; idem pour l'OAM copiée par $4014
 vram_dirty:     ds.l    1              ; blocs de 64 octets de nes_vram (0-$7FF) écrits

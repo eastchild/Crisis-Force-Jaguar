@@ -60,6 +60,16 @@ DISPATCHERS = {0xC75F}
 # Routines remplacées par une version 68000 native (source/nes_hle.s)
 HLE = {
     (4, 0x8001): 'hle_sprites',     # objets -> OAM (métasprites)
+    (5, 0xB21C): 'hle_move',        # déplacement des objets 0-$1F
+    (5, 0xB8DA): 'hle_move2',       # et $20-$2B
+    (5, 0xB1D3): 'hle_ydown',       # objets 0-$1F : Y += 1
+    (15, 0xEB08): 'hle_nmi_cli',    # IRQ autorisées par le NMI
+    (15, 0xEBBB): 'hle_chr_all',    # banques CHR de l'image
+    (15, 0xED2F): 'hle_chr47_off',  # banques CHR en cours d'image
+    (15, 0xED4E): 'hle_chr03_off',
+    (15, 0xEE51): 'hle_chr47',
+    (15, 0xEF06): 'hle_irqset',     # période de l'IRQ VRC4
+    (14, 0xC9D2): 'hle_vfill',      # remplissage de la VRAM
     (15, 0xEC4C): 'hle_pads',       # lecture des manettes
     (15, 0xEAE7): 'hle_idle',       # boucle principale : stop jusqu'à l'interruption
 }

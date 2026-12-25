@@ -559,6 +559,42 @@ Relecture du code avec les règles ajoutées au skill depuis le 17 octobre, puis
 
 **Nouvel outil :** `tools/jagrun_stages.py [niveaux] [images] [--snaps=dossier]` : chaque niveau en NTSC et en PAL, RAM aléatoire, pièges, compteurs et captures. `stat_ldrop` y compte environ 25 images au démarrage et au lancement du niveau, 0 ensuite (niveau 2).
 
+## Dix-neuvième retour : introduction comparée à la NES
+
+Signalé dans Virtual Jaguar et jagemu : défauts dans l'animation qui suit l'écran titre. L'introduction a été enregistrée image par image sur les deux machines (NES dans MAME, Jaguar dans `jagrun`), puis comparée au pixel près, chaque image étant associée à son pas de jeu (`$23`).
+
+**Défauts corrigés :**
+
+| Défaut | Cause | Correction |
+|---|---|---|
+| Lettres à la place des visages, yeux absents, ciel bleu en haut de la scène des avions, aile manquante | La première IRQ de l'image passait devant la remise en place des banques CHR par le NMI (sur NES, c'est toujours l'inverse) | IRQ masquée jusqu'à la fin de `$EBBB` (`hle_nmi_cli`, `hle_chr_all`) ; `PrebuildOL` appelé juste après |
+| Éclairs bleus dans la ville | Image faite par un NMI abrégé (`$24` ≠ 0) affichée sans ses banques CHR | Instantané sauté (`nmi_late`) |
+| Ralentissements (jusqu'à 33 % de la vitesse) | 68000 trop chargé | Voir ci-dessous |
+| Arrêt de 9 images à chaque changement de scène | VRAM remplie octet par octet | `hle_vfill` (`$C9D2`) |
+| Moitié gauche du décor décalée d'un pixel quand X est impair | L'OP ignore le bit 0 de FIRSTPIX sans mise à l'échelle | Un pixel de plus à gauche, dans la marge (`BuildBandObjects`) |
+| Bas de la ville une ligne trop bas | Défilement de `$2006` repris par la bande suivante de la même IRQ | `rt_vset` effacé après usage (`jag_band_at`) |
+| Haut de la scène des avions une ligne trop bas | Banque écrite au tout début d'une ligne comptée pour la suivante | `CHR_LATE` (`nes_hle.s`) |
+
+**Vitesse :** `hle_sprites` garde son état dans les registres et l'adresse de chaque métasprite. Nouvelles routines natives : `hle_move`, `hle_move2`, `hle_ydown`, `hle_irqset`, `hle_chr47`, `hle_chr47_off`, `hle_chr03_off`. `TakeSnapshot`, `BuildBandObjects` et `rt_ppu_time` sont allégés, et le PIT n'est programmé qu'une fois par IRQ.
+
+Pas de jeu pour 150 champs NTSC (`jagrun`) :
+
+| Scène | Avant | Après |
+|---|---|---|
+| Ville | 104 | 150 |
+| Essaims | 52 | 148 |
+| Portraits | 80 à 112 | 150 |
+| Avions | non mesuré | 149 |
+
+**Règle :** tout code interruptible (`PrebuildOL`, `hle_*`) garde a2, a4, a5 et a6 au contexte 6502 : une IRQ les reprend. `BuildBandObjects` ne s'en sert donc pas.
+
+**Écarts qui restent, voulus ou sans objet :**
+- limites entre deux zones de l'image une ligne plus bas que dans MAME, qui dessine chaque ligne d'un bloc (le compte des cycles 6502 donne notre ligne) ;
+- débris de l'explosion placés autrement : tirage au hasard, lié au temps libre du processeur ;
+- sprites visibles en partie au bord de l'écran (`hle_xedge`).
+
+**Vérifications :** `recomp_test` à 0 échec (niveaux 1, 2, 3, 5, 6 et 7, `--2p`, `--options`, `--interp`) ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège, avec moins de retard (niveau 1 NTSC : 147 → 93 ; niveau 2 : 157 → 98 ; niveau 7 : 165 → 91) ; MAME : introduction et niveaux 1, 2 et 5 corrects.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.

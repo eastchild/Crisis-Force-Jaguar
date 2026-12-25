@@ -1,0 +1,53 @@
+# Relais : état du projet au 2026-12-25
+
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Dix-neuvième retour »).
+
+## Où on en est
+
+- Branche `feat/upgrade`, commits locaux, pas encore poussés. `dist/` et `output/` ne sont pas dans git.
+- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code.
+- L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC.
+
+## À faire
+
+1. **Essai à la main de l'introduction** dans Virtual Jaguar, puis BigPEmu : non vérifiée dans ces deux émulateurs.
+2. **Matériel réel** : jamais essayé.
+3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
+4. **Retard restant en jeu**, mesuré dans jagrun (NTSC, 900 champs, démarrage compris) : 48 à 98 images selon le niveau. La NES ralentit aussi, donc zéro n'est pas le but. Pistes : `hle_sprites`, copie de l'OAM (`rt_wr_4014`), `WriteBitmap8At`.
+5. **PAL** : des bandes de la couleur du fond se voient au-dessus et au-dessous de l'image (visible dans l'introduction). Pas corrigé : déplacer VDB/VDE touche au départ de la liste d'objets.
+
+## Pièges à connaître
+
+- **Ordre NMI / IRQ :** la première IRQ d'une image ne doit jamais passer avant la remise en place du défilement et des banques CHR par le NMI. Elle reste masquée de `hle_nmi_cli` (`$EB08`) à la fin de `hle_chr_all` (`$EBBB`). Sinon, des lettres remplacent les visages.
+- **`PrebuildOL`** est appelé dans `hle_chr_all`. Plus tôt, il retarde les banques CHR ; après le NMI, la liste arrive trop tard au niveau 2.
+- **Registres :** le code 68000 interruptible (`PrebuildOL`, `hle_*`) garde a2, a4, a5 et a6 au contexte 6502. Une IRQ les reprend ; un oubli a déjà figé le jeu.
+- **NMI abrégé** (`$24` ≠ 0) : son image n'est pas affichée (`nmi_late`). `stat_drawn` plus petit que `stat_nmi` est donc normal quand le jeu est en retard.
+- **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
+- **Pointeurs :** ne rien ranger dans l'octet haut. Le 68000 l'ignore, Unicorn (`recomp_test`) non.
+- **rmac :** pas de priorité des opérateurs, tout est calculé de gauche à droite.
+
+## Construire et tester
+
+Il faut la ROM d'origine (`CRISIS_FORCE_ROM`, dossier du projet ou dossier parent).
+
+| But | Commande |
+|---|---|
+| Cartouche normale (`output/CrisisForce.j64`) | `python build.py` |
+| Variantes de `dist/` | `python build.py --perfhud`, `--diagol` ou `--nodraw` |
+| Code recompilé contre la NES | `python tools/recomp_test.py 900 [niveau]`, avec `--2p`, `--options` ou `--interp` |
+| Tous les niveaux, NTSC et PAL | `python tools/jagrun_stages.py` |
+| Contrôle dans MAME | `python tools/mame_stages.py 1,2,5` |
+
+- `jagrun_stages` et `mame_stages` laissent une cartouche de test dans `output/` : refaire `python build.py` ensuite.
+- Pour lancer plusieurs tests à la fois, copier le projet dans des dossiers séparés : ils écrivent tous dans `output/`.
+
+## Refaire la comparaison avec la NES
+
+Les scripts utilisés étaient temporaires et ne sont pas dans le dépôt. La méthode :
+
+1. **NES :** MAME (`nes crisisf`), avec chaque image et les 2 Ko de RAM enregistrés par un script Lua.
+2. **Jaguar :** `jagrun --shot-every 1`, et la RAM du jeu lue à chaque champ avec `--pad-pipe`.
+3. **Alignement :** cumul du compteur d'images du jeu (`$23`) depuis le début de la ville, puis la meilleure image voisine. La capture Jaguar est décalée d'un pixel à gauche et d'une ligne vers le bas.
+4. **Couleurs :** les deux palettes diffèrent ; associer chaque couleur NES à la couleur Jaguar la plus fréquente aux mêmes pixels.
+
+Ne pas corriger : les limites entre zones que MAME montre une ligne plus tôt, les débris de l'explosion (hasard), les sprites coupés au bord de l'écran (voulu).

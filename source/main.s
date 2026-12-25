@@ -220,6 +220,11 @@ ClearBuffers:
     .if ^^defined PERFHUD
     move.w  #$FFFF,CLUT+(253*2)        ; texte du HUD (fond : 252, noir)
     .endif
+    lea     snap_raw,a0                ; numéros impossibles : à convertir
+    moveq   #(MAX_BANDS*4)-1,d0
+.cr:
+    move.l  #-1,(a0)+
+    dbra    d0,.cr
     ;; Cache des tuiles : clé impossible -> tout sera rendu au premier passage
     lea     bg_cache,a0
     move.w  #(NUM_PLANES*2*960)-1,d0
@@ -305,14 +310,12 @@ jag_int:
     move.w  int_enables,d0
     ori.w   #C_PITCLR,d0
     move.w  d0,INT1
-    ;; rechargement du compteur : une période VRC4 (PitAt a programmé le PIT
-    ;; pour la première interruption ; une IRQ 6502 restée en attente ne doit
-    ;; pas revenir à chaque ligne)
-    moveq   #0,d0
-    move.b  rt_irqlatch(a6),d0
-    neg.w   d0
-    addi.w  #255,d0
-    move.w  d0,PIT1
+    ;; La suivante est programmée par l'IRQ 6502 (jag_raster_pre, PitAt). Si
+    ;; elle est masquée (gestionnaire en cours), elle reste en attente et part au
+    ;; RTI ou au CLI : le PIT ne doit pas revenir entre-temps.
+    move.w  #261,PIT1
+    tst.b   rt_iflag(a6)
+    sne     pit_held
 .nopit:
     ;; INT2 dès l'acquittement : le 68000 rend la priorité du bus au GPU et au
     ;; blitter (la garder pendant le NMI, qui dure presque une image au niveau 2,
@@ -329,11 +332,14 @@ jag_int:
     btst    #7,rt_ppuctrl(a6)
     beq.s   .nonmi
     move.w  #$2000,sr
-    ;; liste d'objets de l'image que le GPU rend, avant le NMI : elle ne dépend
-    ;; que de l'instantané pris à cette VBL ; construite après le NMI, elle
-    ;; manquait une fois sur deux à la VBL suivante quand le NMI dure presque une
-    ;; image (JagMCP, niveau 2), sans faire perdre d'images de jeu ici
-    bsr     PrebuildOL
+    ;; NMI imbriqué ($24 : le NMI précédent n'a pas fini) : le jeu ne fait que le
+    ;; son et l'IRQ, sans remettre défilement ni banques CHR -> l'état PPU de
+    ;; cette image est faux, l'instantané suivant est sauté (jag_vbl)
+    tst.b   rt_innmi(a6)
+    beq.s   .lfresh
+    tst.b   nes_ram+$24
+    sne     nmi_late
+.lfresh:
     move.b  jag_in_irq,-(sp)           ; NMI pendant une IRQ : écritures « NMI »
     sf      jag_in_irq
     bsr     rt_nmi
@@ -342,6 +348,9 @@ jag_int:
     .if ^^defined PERFHUD
     addq.w  #1,perf_nmi                ; image de jeu terminée
     .endif
+    ;; liste d'objets de l'image que le GPU rend : normalement déjà faite au
+    ;; début du NMI, après ses écritures PPU (hle_chr_all)
+    bsr     PrebuildOL
 .nonmi:
     btst    #3,d7
     beq.s   .noirq
@@ -401,7 +410,7 @@ jag_vbl:
     bne.s   .ldropl
     st      vbl_take
     ;; Image rendue par le GPU disponible : on l'affiche, avec sa liste
-    ;; d'objets préparée avant le NMI (PrebuildOL). Pas prête : elle attend la
+    ;; d'objets préparée pendant le NMI (PrebuildOL). Pas prête : elle attend la
     ;; VBL suivante (HUD L). La construire ici retardait
     ;; RefreshOL d'environ 37 lignes : le haut de l'image était affiché avec
     ;; la liste de l'image précédente (déjà parcourue par l'OP), sans ses
@@ -450,6 +459,12 @@ jag_vbl:
     .if ^^defined NODRAW
     sf      vbl_take                   ; build --nodraw : le GPU ne dessine rien
     .endif
+    tst.b   nmi_late                   ; image faite par un NMI abrégé : l'image
+    beq.s   .lntk                      ; affichée reste
+    sf      nmi_late
+    clr.l   rlog_count
+    bra.s   .lnotake
+.lntk:
     tst.b   vbl_take
     beq.s   .lnotake
     bsr     TakeSnapshot
@@ -668,29 +683,13 @@ PrebuildOL:
 .lr:
     rts
 
-;; Instantané -> image à afficher (entrées de BuildObjectList et LoadClut),
-;; puis sa liste d'objets dans le tampon maître libre (ol_wbuf)
+;; Liste d'objets de l'instantané dans le tampon maître libre (ol_wbuf).
+;; snap_regs / snap_bands sont lus sur place : l'instantané suivant n'est pris
+;; qu'après l'échange (jag_vbl), jamais pendant cette construction.
 PrepareNextOL:
     st      ol_building
     move.l  snap_front,disp_front
     move.l  snap_behind,disp_behind
-    lea     snap_regs,a0
-    lea     disp_regs,a1
-    moveq   #(SNAP_REGS_SIZE/4)-1,d0
-.cr:
-    move.l  (a0)+,(a1)+
-    dbra    d0,.cr
-    move.l  snap_nbands,d1
-    move.l  d1,disp_nbands
-    beq.s   .lnob
-    mulu    #BAND_SIZE/4,d1
-    subq.w  #1,d1
-    lea     snap_bands,a0
-    lea     disp_bands,a1
-.lcbd:
-    move.l  (a0)+,(a1)+
-    dbra    d1,.lcbd
-.lnob:
     move.l  #ObjectListM0,d0
     cmp.l   ol_master,d0
     bne.s   .lm
@@ -881,37 +880,77 @@ TakeSnapshot:
     move.l  d3,snap_nbands
     lea     rlog_bands,a0
     lea     snap_bands,a1
-    moveq   #0,d4                      ; index de bande
+    lea     snap_raw,a2                ; numéros de banque de l'instantané précédent
+    move.l  d3,d4                      ; bandes restantes
+    ;; les plans restent les mêmes tant que ni le nombre de bandes ni leurs
+    ;; banques ne changent
+    cmp.l   snap_planes_n,d3
+    sne     d5
+    move.l  d3,snap_planes_n
 .lcb:
-    movea.l a1,a3
-    moveq   #(BAND_SIZE/4)-1,d0
-.lcp:
-    move.l  (a0)+,(a3)+
-    dbra    d0,.lcp
-    ;; plan partagé par les bandes au même décor (BandPlane), fin = début
-    ;; de la bande suivante
-    bsr     BandPlane
-    move.w  d0,B_PLANE(a1)
+    move.l  (a0),(a1)                  ; B_LINE0
+    move.l  B_X(a0),B_X(a1)            ; B_X, B_Y
+    move.b  B_CTRL(a0),d0
+    cmp.b   B_CTRL(a1),d0
+    beq.s   .lctl
+    move.b  d0,B_CTRL(a1)
+    st      d5
+.lctl:
+    movem.l B_CHR(a0),d0-d2/d6
+    cmp.l   (a2),d0
+    bne.s   .lconv
+    cmp.l   4(a2),d1
+    bne.s   .lconv
+    cmp.l   8(a2),d2
+    bne.s   .lconv
+    cmp.l   12(a2),d6
+    beq.s   .lsame
+.lconv:
+    st      d5
+    movem.l d0-d2/d6,(a2)
+    movea.l a2,a3
+    lea     B_CHR(a1),a4
+    lea     chr_ptrs,a5
+    moveq   #7,d1
+.lcv:
+    moveq   #$7F,d0
+    and.w   (a3)+,d0
+    add.w   d0,d0
+    add.w   d0,d0
+    move.l  (a5,d0.w),(a4)+
+    dbra    d1,.lcv
+.lsame:
+    lea     16(a2),a2
+    lea     BAND_SIZE(a0),a0
+    ;; fin = début de la bande suivante
     move.w  #NES_HEIGHT,d0
-    move.l  d4,d1
-    addq.l  #1,d1
-    cmp.l   d3,d1
-    bcc.s   .llast
+    subq.l  #1,d4
+    beq.s   .llast
     move.w  B_LINE0(a0),d0             ; a0 = bande suivante du journal
 .llast:
     move.w  d0,B_LINE1(a1)
     lea     BAND_SIZE(a1),a1
+    tst.l   d4
+    bne.s   .lcb
+    clr.l   rlog_count
+    tst.b   d5
+    beq.s   .lplok
+    ;; plan partagé par les bandes au même décor (BandPlane)
+    lea     snap_bands,a1
+    moveq   #0,d4                      ; index de bande
+.lpl:
+    bsr     BandPlane
+    move.w  d0,B_PLANE(a1)
+    lea     BAND_SIZE(a1),a1
     addq.l  #1,d4
     cmp.l   d3,d4
-    bcs.s   .lcb
-    clr.l   rlog_count
+    bcs.s   .lpl
     ;; Sprites : banques CHR de la bande 0
     lea     snap_bands+B_CHR,a0
     lea     snap_regs+SR_CHRPTR,a1
-    moveq   #7,d0
-.lch:
-    move.l  (a0)+,(a1)+
-    dbra    d0,.lch
+    movem.l (a0),d0-d7
+    movem.l d0-d7,(a1)
+.lplok:
     ;; Tampons de sprites : les deux autres que ceux affichés
     move.l  #spr_front0,d0
     cmp.l   disp_front,d0
@@ -998,19 +1037,8 @@ CaptureBand:
     move.w  d1,B_X(a0)
     bsr.s   OriginY
     move.w  d1,B_Y(a0)
-    lea     rt_chrbank(a6),a3
-    moveq   #7,d2
-    lea     B_CHR(a0),a0
-.lch:
-    moveq   #0,d0
-    move.w  (a3)+,d0
-    andi.w  #$7F,d0
-    swap    d0
-    lsr.l   #6,d0                      ; banque * 1024
-    add.l   #chr_rom,d0
-    move.l  d0,(a0)+
-    dbra    d2,.lch
-    lea     -B_CHR-32(a0),a0
+    movem.l rt_chrbank(a6),d0-d2/a3    ; numéros de banque (8 mots), convertis en
+    movem.l d0-d2/a3,B_CHR(a0)         ; adresses par TakeSnapshot
     rts
 
 ;; d0 = registre t/v de la PPU -> d1 = ligne dans l'espace des nametables (0-479+)
@@ -1036,6 +1064,7 @@ jag_raster_pre:
     ;; ligne nominale de cette IRQ ; la suivante (rechargement automatique du
     ;; compteur) vient une période plus tard, sauf reprogrammation
     st      jag_in_irq
+    sf      pit_held
     clr.w   rt_pvc(a6)                 ; instants des écritures PPU de cette IRQ
     clr.w   rt_pvc0(a6)
     move.w  irq_nom16,d5
@@ -1052,7 +1081,7 @@ jag_raster_pre:
     bsr     IrqWrapLine
     move.w  d5,irq_nom16
     lsr.w   #4,d4
-    bsr     PitAt                      ; IRQ suivante (rechargement) à sa ligne
+    st      pit_todo                   ; IRQ suivante (rechargement) : jag_raster_post
     ;; IRQ d'une nouvelle image NES (ligne du modèle pas après la dernière
     ;; bande) alors que le journal contient déjà des bandes : ce sont celles
     ;; d'une IRQ de l'image précédente arrivée après la VBL (68000 en retard)
@@ -1091,6 +1120,11 @@ jag_ppu_split:
     tst.b   jag_in_irq                 ; écritures de la NMI : pas de bande
     beq.s   .lr
     move.w  d4,rt_pvc(a6)              ; nouveau groupe
+    move.w  irq_cur16,d3
+    add.w   d3,d4
+    ori.w   #15,d4
+    sub.w   d3,d4
+    move.w  d4,rt_pvlim(a6)
     movem.l d0-d2/d6/a0-a1/a3,-(sp)
     move.w  d5,d4
     addq.w  #1,d4
@@ -1104,6 +1138,16 @@ jag_ppu_split:
 ;; 1 ligne après l'IRQ si inconnu). Les registres sont restaurés par rt_run_irq.
 jag_raster_post:
     sf      jag_in_irq
+    tst.b   pit_todo                   ; non reprogrammée par le gestionnaire : une
+    beq.s   .lpitok                    ; période après celle-ci
+    sf      pit_todo
+    moveq   #0,d4
+    move.b  rt_irqlatch(a6),d4
+    neg.w   d4
+    addi.w  #256,d4
+    move.w  irq_nom16,d5
+    bsr     PitAt
+.lpitok:
     .if ^^defined NORASTER
     rts
     .endif
@@ -1152,7 +1196,7 @@ jag_band_at:
     move.w  B_X(a0),d0
     cmp.w   B_X(a1),d0
     bne.s   .ladd
-    moveq   #7,d2
+    moveq   #3,d2
     lea     B_CHR(a0),a3
     lea     B_CHR(a1),a1
 .lcmp:
@@ -1162,6 +1206,7 @@ jag_band_at:
     rts
 .lvset:
     move.w  rt_v(a6),d0                ; défilement rechargé par $2006
+    sf      rt_vset(a6)                ; la bande suivante de cette IRQ en est la suite
     bsr     OriginY
     move.w  d1,B_Y(a0)
 .ladd:
@@ -1171,20 +1216,20 @@ jag_band_at:
 
 ;; CLUT : 32 couleurs NES (index = adresse de palette $3F00-$3F1F)
 LoadClut:
-    lea     disp_regs,a0
+    lea     snap_regs,a0
     lea     clut_last,a1
     moveq   #7,d0
 .lcmp_:
     cmpm.l  (a0)+,(a1)+
     dbne    d0,.lcmp_
     beq.s   .lsame_                    ; palette inchangée
-    lea     disp_regs,a0
+    lea     snap_regs,a0
     lea     clut_last,a1
     moveq   #7,d0
 .lsave_:
     move.l  (a0)+,(a1)+
     dbra    d0,.lsave_
-    lea     disp_regs,a0
+    lea     snap_regs,a0
     lea     CLUT,a1
     lea     nes_rgb16,a2
     moveq   #31,d0
@@ -1198,7 +1243,7 @@ LoadClut:
     ;; Couleur de fond (palette 0) : fond de ligne et bordures, et cache du
     ;; bord droit (CLUT 255) ; recalculée plutôt que relue dans la CLUT
     moveq   #0,d1
-    move.b  disp_regs,d1
+    move.b  snap_regs,d1
     andi.w  #$3F,d1
     add.w   d1,d1
     move.w  (a2,d1.w),d1
@@ -1220,6 +1265,9 @@ BuildObjectList:
     move.l  #ObjectList,d0
     sub.l   a0,d0
     move.l  d0,ol_bias
+    ;; Deux branches de tête : toujours les mêmes, écrites une fois par tampon
+    tst.l   4(a0)
+    bne.s   .lhead
     ;; +0 : si VC dépasse la fin de l'image -> STOP (évite que l'OP ne
     ;; réaffiche le haut des bitmaps après la reconstruction)
     lea     ObjectList+OL_STOP,a1
@@ -1233,12 +1281,13 @@ BuildObjectList:
     move.w  a_ypos,d0
     moveq   #1,d1
     bsr     WriteBranch
+.lhead:
     movea.l ol_wbuf,a0
     lea     16(a0),a0
     ;; Sprites derrière le décor (lignes occupées : TrimSpriteLayers)
     clr.l   ol_wsprb
     clr.l   ol_wsprf
-    btst    #4,disp_regs+SR_MASK
+    btst    #4,snap_regs+SR_MASK
     beq.s   .lnob
     move.l  disp_behind,d0
     beq.s   .lnob
@@ -1247,18 +1296,18 @@ BuildObjectList:
     bsr     SpriteLayer
 .lnob:
     ;; Décor : une série d'objets par bande
-    btst    #3,disp_regs+SR_MASK
+    btst    #3,snap_regs+SR_MASK
     beq.s   .lnobg
-    move.l  disp_nbands,d6
+    move.l  snap_nbands,d6
     beq.s   .lnobg
-    lea     disp_bands,a3
+    lea     snap_bands,a3
 .lband:
     bsr     BuildBandObjects
     lea     BAND_SIZE(a3),a3
     subq.l  #1,d6
     bne.s   .lband
 .lnobg:
-    btst    #4,disp_regs+SR_MASK
+    btst    #4,snap_regs+SR_MASK
     beq.s   .lnof
     move.l  disp_front,d0
     beq.s   .lnof
@@ -1325,36 +1374,81 @@ BuildObjectList:
 ;; l'espace logique 512x480 des 4 nametables ; découpée en morceaux qui
 ;; appartiennent chacun à une nametable physique du plan B_PLANE.
 ;; a0 = objet suivant (avance) ; conserve a3, d6.
+;; d6 = X (0-255) ; bgo_left / bgo_right = images des nametables de gauche /
+;; droite. a2 et a4-a6 ne doivent pas servir ici : une IRQ peut interrompre
+;; cette construction et les reprend comme contexte 6502 (jag_int).
+CHR_EMPTY       equ $43                ; banque CHR vide (le jeu s'en sert pour masquer)
+bg_planetab:
+    dc.l    bg_planes,bg_planes+PLANE_BYTES
+    dc.l    bg_planes+(2*PLANE_BYTES),bg_planes+(3*PLANE_BYTES)
 BuildBandObjects:
-    movem.l d6/a3,-(sp)
     move.w  B_LINE1(a3),d0
     sub.w   B_LINE0(a3),d0
-    ble     .ldone
+    ble     .lret
+    ;; banques toutes vides ($43, tuiles transparentes) : rien à afficher
+    lea     B_CHR(a3),a1
+    btst    #4,B_CTRL(a3)              ; table du fond : banques 0-3 ou 4-7
+    beq.s   .lbt
+    lea     16(a1),a1
+.lbt:
+    move.l  #chr_rom+(CHR_EMPTY*1024),d1
+    cmp.l   (a1)+,d1
+    bne.s   .ldraw
+    cmp.l   (a1)+,d1
+    bne.s   .ldraw
+    cmp.l   (a1)+,d1
+    bne.s   .ldraw
+    cmp.l   (a1)+,d1
+    beq     .lret
+.ldraw:
+    move.w  d6,-(sp)
     move.w  d0,bgo_h                   ; lignes restantes
     move.w  B_LINE0(a3),bgo_screeny
-    move.w  B_Y(a3),d0
-.lym:
-    cmpi.w  #480,d0
-    bcs.s   .lyok
-    subi.w  #480,d0
-    bra.s   .lym
-.lyok:
-    move.w  d0,bgo_sy                  ; ligne logique courante
-    move.w  B_X(a3),d0
-    andi.w  #511,d0
-    move.w  d0,bgo_sx
     move.w  B_PLANE(a3),d0
-    mulu    #(PLANE_BYTES>>4),d0
-    lsl.l   #4,d0
-    add.l   #bg_planes,d0
+    add.w   d0,d0
+    add.w   d0,d0
+    move.l  bg_planetab(pc,d0.w),d0
     move.l  d0,bgo_plane
+    move.l  d0,d1
+    move.w  B_X(a3),d6
+    move.b  snap_regs+SR_MIRROR,d5     ; 0 vertical, 1 horizontal, 2 / 3 écran unique
+    bne.s   .lm1
+    btst    #8,d6
+    bne.s   .lmr
+    add.l   #NT_BYTES,d1
+    bra.s   .lmok
+.lm1:
+    cmpi.b  #3,d5
+    bne.s   .lmok
+    add.l   #NT_BYTES,d1
+.lmr:
+    add.l   #NT_BYTES,d0
+.lmok:
+    move.l  d0,bgo_left
+    move.l  d1,bgo_right
+    andi.w  #255,d6
+    move.w  B_Y(a3),d2
+.lym:
+    cmpi.w  #480,d2
+    bcs.s   .lvpiece
+    subi.w  #480,d2
+    bra.s   .lym
 .lvpiece:
     ;; morceau vertical : jusqu'à la prochaine frontière de nametable (240/480)
-    move.w  bgo_sy,d2
-    moveq   #0,d6                      ; rangée logique
+    cmpi.b  #1,snap_regs+SR_MIRROR
+    bne.s   .lv0
+    move.l  bgo_plane,d0               ; miroir horizontal : selon la rangée
+    cmpi.w  #240,d2
+    bcs.s   .lvh
+    add.l   #NT_BYTES,d0
+.lvh:
+    move.l  d0,bgo_left
+    move.l  d0,bgo_right
+.lv0:
+    move.w  #240,bgo_sy                ; rangée suivante
     cmpi.w  #240,d2
     bcs.s   .lr0
-    moveq   #1,d6
+    clr.w   bgo_sy
     subi.w  #240,d2
 .lr0:
     move.w  #240,d3
@@ -1363,82 +1457,72 @@ BuildBandObjects:
     bls.s   .lh
     move.w  bgo_h,d3
 .lh:
-    movem.w d2-d3,-(sp)
-    ;; morceau gauche : colonnes x..255 de la nametable logique lx
-    move.w  bgo_sx,d1
-    move.w  d1,d5
-    lsr.w   #8,d5                      ; lx
-    andi.w  #255,d1
-    move.w  #256,d4
-    sub.w   d1,d4
-    move.w  #0,bgo_screenx
-    bsr     .lphys
-    move.w  d1,d5
-    andi.w  #7,d5                      ; premier pixel
+    move.w  d3,bgo_screenx             ; (hauteur)
+    ;; morceau gauche : colonnes x..255
+    move.l  bgo_left,d0
+    move.w  d6,d1
+    moveq   #7,d5
+    and.w   d1,d5                      ; premier pixel
     andi.w  #$F8,d1
-    bsr     .lpiece
-    movem.w (sp),d2-d3
-    ;; morceau droit : colonnes 0..x-1 de la nametable voisine
-    move.w  bgo_sx,d1
-    andi.w  #255,d1
-    beq.s   .lnoright
-    move.w  #256,d0
-    sub.w   d1,d0
-    move.w  d0,bgo_screenx
-    move.w  d1,d4                      ; largeur
-    move.w  bgo_sx,d5
-    lsr.w   #8,d5
-    eori.w  #1,d5
-    bsr     .lphys
-    moveq   #0,d1
-    moveq   #0,d5
-    bsr     .lpiece
-.lnoright:
-    movem.w (sp)+,d2-d3
-    ;; morceau suivant
-    add.w   d3,bgo_screeny
-    sub.w   d3,bgo_h
-    ble.s   .ldone
-    move.w  bgo_sy,d0
-    add.w   d3,d0
-    cmpi.w  #480,d0
-    bcs.s   .lnw
-    subi.w  #480,d0
-.lnw:
-    move.w  d0,bgo_sy
-    bra     .lvpiece
-.ldone:
-    movem.l (sp)+,d6/a3
-    rts
-;; d5 = colonne logique (0/1), d6 = rangée logique -> d0 = image de la nametable physique
-.lphys:
-    move.b  disp_regs+SR_MIRROR,d0
-    beq.s   .lmv
-    cmpi.b  #1,d0
-    beq.s   .lmh
-    cmpi.b  #3,d0
-    beq.s   .lm1
-    moveq   #0,d0
-    bra.s   .lmp
-.lm1:
-    moveq   #1,d0
-    bra.s   .lmp
-.lmv:
-    move.w  d5,d0
-    bra.s   .lmp
-.lmh:
-    move.w  d6,d0
-.lmp:
-    andi.l  #1,d0
-    mulu    #NT_BYTES,d0
-    add.l   bgo_plane,d0
-    rts
-;; d0 = image, d1 = x (multiple de 8), d2 = y, d3 = hauteur, d4 = largeur, d5 = premier pixel
-.lpiece:
-    move.w  bgo_screenx,d7
-    swap    d7
+    move.w  #256,d4
+    sub.w   d6,d4
+    moveq   #0,d7
     move.w  bgo_screeny,d7
-    bra     WriteBitmap8At
+    ;; l'OP ne commence qu'à une paire de pixels (bit 0 de FIRSTPIX ignoré sans
+    ;; mise à l'échelle) : X impair -> un pixel de plus, dans la marge à gauche
+    btst    #0,d5
+    beq.s   .leven
+    subq.w  #1,d5
+    addq.w  #1,d4
+    subi.l  #$10000,d7
+.leven:
+    bsr     WriteBitmap8At
+    ;; morceau droit : colonnes 0..x-1 de la nametable voisine
+    tst.w   d6
+    beq.s   .lnoright
+    ;; objet de gauche avec une autre adresse (DATA), LINK + 2 phrases, puis sa
+    ;; propre deuxième phrase (cf. WriteBitmap8At)
+    move.l  bgo_right,d2
+    sub.l   bgo_left,d2
+    move.w  #$F8,d1
+    and.w   d6,d1
+    moveq   #0,d0
+    move.w  d1,d0
+    sub.l   d0,d2
+    lsl.l   #8,d2
+    movem.l -16(a0),d0-d1
+    moveq   #0,d4
+    addi.l  #2<<24,d1
+    addx.l  d4,d0
+    add.l   d2,d0
+    moveq   #7,d5                      ; largeur -> IWIDTH (phrases)
+    add.w   d6,d5
+    lsr.w   #3,d5
+    move.w  d5,d4
+    lsr.w   #4,d5
+    ori.l   #$00018000,d5              ; RELEASE, TRANS
+    ror.w   #4,d4
+    andi.w  #$F000,d4
+    ori.w   #(NES_PITCH_PHRASES<<2),d4
+    swap    d4
+    move.w  #256,d4                    ; X
+    sub.w   d6,d4
+    add.w   a_xpos,d4
+    andi.w  #$FFF,d4
+    ori.w   #(1<<15)|O_DEPTH8,d4
+    move.l  d0,(a0)+
+    move.l  d1,(a0)+
+    move.l  d5,(a0)+
+    move.l  d4,(a0)+
+.lnoright:
+    move.w  bgo_screenx,d3
+    add.w   d3,bgo_screeny
+    move.w  bgo_sy,d2
+    sub.w   d3,bgo_h
+    bgt     .lvpiece
+    move.w  (sp)+,d6
+.lret:
+    rts
 
 ;; Calque de sprites d0 -> objet de 16 octets en a0 : d6 = -1 toute la
 ;; hauteur ; sinon lignes occupées relevées par le GPU (début << 16 | fin), et
@@ -1493,83 +1577,65 @@ TrimSpriteLayers:
 ;; Bitmap 8 bpp de l'image NES, plein écran (x/y écran = 0)
 WriteBitmap8:
     moveq   #0,d7
-;; d0 = image (pas 256 octets), d1/d2 = x/y dans l'image, d3 = hauteur,
-;; d4 = largeur affichée (pixels), d5 = premier pixel, d7 = (x écran << 16) | y écran
-;; a0 = objet (avance de 16 octets)
+;; d0 = image (pas 256 octets), d1/d2 = x/y dans l'image (x multiple de 8),
+;; d3 = hauteur, d4 = largeur affichée (pixels), d5 = premier pixel,
+;; d7 = (x écran << 16) | y écran ; a0 = objet (avance de 16 octets).
+;; Détruit d0-d5, d7, a1.
 WriteBitmap8At:
-    movem.l d0-d6,-(sp)
     tst.w   d3
     ble     .skip
-    ;; DATA = image + y*256 + x
-    moveq   #0,d6
-    move.w  d2,d6
-    lsl.l   #8,d6
-    add.l   d6,d0
-    moveq   #0,d6
-    move.w  d1,d6
-    add.l   d6,d0
-    lsr.l   #3,d0                      ; DATA en phrases
-    lea     16(a0),a1
-    move.l  a1,d1
-    add.l   ol_bias,d1                 ; adresse dans ObjectList
-    lsr.l   #3,d1                      ; LINK
     ;; Phrase 1 : DATA(43-63) LINK(24-42) HEIGHT(14-23) YPOS(3-13) TYPE=0
-    moveq   #11,d6
-    move.l  d0,d2
-    lsl.l   d6,d2
-    move.l  d1,d6
-    lsr.l   #8,d6
-    or.l    d6,d2
-    move.l  d2,(a0)+
-    moveq   #24,d6
-    move.l  d1,d2
-    lsl.l   d6,d2
-    moveq   #0,d6
-    move.w  d3,d6
-    lsl.l   #7,d6
-    lsl.l   #7,d6                      ; HEIGHT << 14
-    or.l    d6,d2
-    moveq   #0,d6
-    move.w  d7,d6                      ; y écran
-    add.w   d6,d6                      ; demi-lignes
-    add.w   a_ypos,d6
-    lsl.l   #3,d6
-    or.l    d6,d2
-    move.l  d2,(a0)+
+    ;; DATA = image + y*256 + x, en phrases << 11 = adresse << 8
+    lsl.w   #8,d2
+    or.w    d1,d2
+    andi.l  #$FFFF,d2
+    add.l   d2,d0
+    lsl.l   #8,d0
+    lea     16(a0),a1
+    adda.l  ol_bias,a1                 ; objet suivant, dans ObjectList
+    move.l  a1,d1
+    lsl.l   #5,d1                      ; LINK << 8
+    swap    d1
+    or.w    d1,d0                      ; LINK bits 8-18
+    move.l  d0,(a0)+
+    swap    d1
+    move.w  d3,d0
+    lsr.w   #2,d0
+    or.w    d0,d1                      ; LINK bits 0-7, HEIGHT bits 2-9
+    swap    d1
+    andi.w  #3,d3
+    ror.w   #2,d3                      ; HEIGHT bits 0-1
+    move.w  d7,d0
+    add.w   d0,d0                      ; demi-lignes
+    add.w   a_ypos,d0
+    lsl.w   #3,d0
+    or.w    d3,d0
+    move.w  d0,d1
+    move.l  d1,(a0)+
     ;; Phrase 2 : FIRSTPIX(49-54) RELEASE TRANS(47) RMW REFLECT INDEX(38-44)
     ;; IWIDTH(28-37) DWIDTH(18-27) PITCH(15-17) DEPTH(12-14) XPOS(0-11)
-    move.w  d4,d6
-    add.w   d5,d6
-    addq.w  #7,d6
-    lsr.w   #3,d6                      ; IWIDTH (phrases)
-    moveq   #0,d2
-    move.w  d5,d2
-    lsl.l   #8,d2
-    lsl.l   #8,d2
-    lsl.l   #4,d2                      ; FIRSTPIX (pixels 8 bits : x8) -> bits 49-54 = long haut 17-22
-    ori.l   #$18000,d2                 ; TRANS (bit 47) et RELEASE (bit 48 : objet
-                                       ; 8 bpp, le bus est rendu entre ses lectures)
-    moveq   #0,d1
-    move.w  d6,d1
-    lsr.w   #4,d1                      ; IWIDTH bits 4-9 -> long haut bits 0-5
-    or.l    d1,d2
-    move.l  d2,(a0)+
-    moveq   #0,d2
-    move.w  d6,d2
-    andi.w  #$0F,d2
-    moveq   #28,d1
-    lsl.l   d1,d2                      ; IWIDTH bits 0-3 -> long bas bits 28-31
-    ori.l   #(NES_PITCH_PHRASES<<18)|(1<<15)|O_DEPTH8,d2
+    ;; RELEASE (bit 48) : objet 8 bpp, le bus est rendu entre ses lectures
+    add.w   d5,d4
+    addq.w  #7,d4
+    lsr.w   #3,d4                      ; IWIDTH (phrases)
+    lsl.w   #4,d5                      ; FIRSTPIX (pixels 8 bits : x8)
+    addq.w  #1,d5                      ; RELEASE
+    swap    d5
+    move.w  d4,d5
+    lsr.w   #4,d5
+    ori.w   #$8000,d5                  ; TRANS
+    move.l  d5,(a0)+
+    ror.w   #4,d4
+    andi.w  #$F000,d4
+    ori.w   #(NES_PITCH_PHRASES<<2),d4
+    swap    d4
     swap    d7
-    moveq   #0,d1
-    move.w  d7,d1
-    swap    d7
-    add.w   a_xpos,d1
-    andi.w  #$FFF,d1
-    or.l    d1,d2
-    move.l  d2,(a0)+
+    add.w   a_xpos,d7
+    andi.w  #$FFF,d7
+    ori.w   #(1<<15)|O_DEPTH8,d7
+    move.w  d7,d4
+    move.l  d4,(a0)+
 .skip:
-    movem.l (sp)+,d0-d6
     rts
 
 WriteBranch:
@@ -1767,6 +1833,8 @@ AutoPad:
 ;; le 6502 (NMI commencée après le travail de la VBL, gestionnaires plus lents)
 ;; et reste avant la VBL suivante.
 jag_irq_changed:
+    sf      pit_held
+    sf      pit_todo
     btst    #1,rt_irqctrl(a6)
     beq.s   .off
     moveq   #0,d4
@@ -1824,6 +1892,12 @@ jag_irq_acked:
     move.w  int_enables,d4
     andi.w  #C_PITENA,d4
     beq     jag_irq_changed            ; pas encore lancée
+    ;; IRQ suivante déjà arrivée parce que le 68000 est en retard sur le 6502 :
+    ;; sur NES elle vient après cet acquittement, elle reste donc en attente
+    tst.b   pit_held
+    beq.s   .lr
+    st      rt_irqpend(a6)
+.lr:
     rts
 
 ;; PIT : interruption à la ligne NES d5 (1/16), comptée depuis la ligne
@@ -1958,7 +2032,14 @@ jag_halt:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
     .data
-    .even
+    .long
+;; Adresse de chaque banque CHR de 1 Ko (CaptureBand)
+chr_ptrs:
+CHRN            set     0
+    .rept   128
+    dc.l    chr_rom+(CHRN*1024)
+CHRN            set     CHRN+1
+    .endr
 ;; Palette maître NES (2C02) en RGB16 Jaguar (RRRRR BBBBB GGGGGG)
 nes_rgb16:
     .include "nes_rgb16.inc"
@@ -2060,7 +2141,6 @@ a_vdb:          ds.w    1
 a_vde:          ds.w    1
 a_ypos:         ds.w    1
 a_xpos:         ds.w    1              ; XPOS (pixels) du bord gauche de l'image NES
-bgo_sx:         ds.w    1
 bgo_sy:         ds.w    1
 bgo_screenx:    ds.w    1
 bgo_screeny:    ds.w    1
@@ -2085,6 +2165,7 @@ ol_next_ready:  ds.b    1              ; liste de l'instantané en attente prêt
 vc_vbl:         ds.w    1              ; VC au début de la dernière VBL
 frame_hl:       ds.w    1              ; demi-lignes par image (525 NTSC, 625 PAL)
 vbl_take:       ds.b    1              ; VBL : instantané à prendre (GPU libre)
+nmi_late:       ds.b    1              ; dernier NMI abrégé (jeu en retard) : pas d'instantané
     .even
 ol_wsprb:       ds.l    1              ; objets des calques de sprites dans la liste
 ol_wsprf:       ds.l    1              ; construite (0 = absent ; TrimSpriteLayers)
@@ -2100,6 +2181,8 @@ irq_nom16:      ds.w    1              ; ligne NES (1/16) de la prochaine IRQ (m
 irq_cur16:      ds.w    1              ; ligne NES (1/16) de l'IRQ en cours
 irq_cur:        ds.w    1              ; ligne NES (entière) de l'IRQ en cours
 jag_in_irq:     ds.b    1              ; gestionnaire IRQ 6502 en cours (hors NMI imbriqué)
+pit_todo:       ds.b    1              ; PIT à programmer à la fin de l'IRQ en cours
+pit_held:       ds.b    1              ; IRQ PIT arrivée pendant que les IRQ 6502 étaient masquées
     .even
     .long
 dbg_gpuwait:    ds.l    1              ; build --jagdebug : frames d'attente du GPU
@@ -2112,16 +2195,17 @@ snap_behind:    ds.l    1
 disp_front:     ds.l    1              ; tampons de sprites affichés
 disp_behind:    ds.l    1
 snap_regs:      ds.b    SNAP_REGS_SIZE ; palette + registres de l'instantané
-disp_regs:      ds.b    SNAP_REGS_SIZE ; idem pour l'image affichée
 snap_vram:      ds.b    2048
 snap_oam:       ds.b    256
 bgo_plane:      ds.l    1
+bgo_left:       ds.l    1
+bgo_right:      ds.l    1
 rlog_count:     ds.l    1              ; bandes enregistrées pendant la frame en cours
 snap_nbands:    ds.l    1
-disp_nbands:    ds.l    1
+snap_planes_n:  ds.l    1              ; nombre de bandes quand leurs plans ont été choisis
+snap_raw:       ds.b    MAX_BANDS*16   ; numéros de banque CHR des bandes de l'instantané
 rlog_bands:     ds.b    MAX_BANDS*BAND_SIZE
 snap_bands:     ds.b    MAX_BANDS*BAND_SIZE
-disp_bands:     ds.b    MAX_BANDS*BAND_SIZE
     .qphrase
 ObjectList:     ds.l    (OL_STOP/4)+2
     .qphrase
