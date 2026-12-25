@@ -5,12 +5,15 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 ## Où on en est
 
 - Branche `feat/upgrade`, commits locaux, pas encore poussés. `dist/` et `output/` ne sont pas dans git.
-- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code.
+- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code (`7bbf00e`).
 - L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC.
+- Autour de l'image, tout est noir en NTSC et en PAL : haut et bas (`strip_obj`), côtés (`HDB` / `HDE` dans `InitVideo`).
+- Dans l'introduction seulement, les gros sprites passent devant les petits (`.lintro` dans `nes_hle.s`). Coût en NTSC (JagMCP, 3000 images) : 2164 images affichées contre 2172 avant, surtout dans la scène des ennemis.
+- Derniers contrôles : `recomp_test` à 0 échec, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL, JagMCP forcé en NTSC. La version `7bbf00e` n'a pas été revue dans jagemu (la précédente, oui).
 
 ## À faire
 
-1. **Essai à la main de l'introduction** dans Virtual Jaguar, puis BigPEmu : non vérifiée dans ces deux émulateurs.
+1. **Essai à la main de l'introduction** dans jagemu, Virtual Jaguar, puis BigPEmu, avec les cartouches actuelles de `dist/` : ordre des sprites à l'arrivée des nuages et des ennemis, bords noirs.
 2. **Matériel réel** : jamais essayé.
 3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
 4. **Retard restant en jeu**, mesuré dans jagrun (NTSC, 900 champs, démarrage compris) : 48 à 98 images selon le niveau. La NES ralentit aussi, donc zéro n'est pas le but. Pistes : `hle_sprites`, copie de l'OAM (`rt_wr_4014`), `WriteBitmap8At`.
@@ -24,6 +27,8 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 - **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
 - **Coût de l'OP :** un objet de plus sur toute l'image ralentit le jeu (essaims : 146 → 127 pas pour 150 champs). Le cache noir (`strip_obj`) ne sert donc que hors de l'image.
 - **JagMCP est en PAL :** `CONFIG` y vaut PAL, donc ses mesures sont celles du PAL (20 % de temps en plus par image). Pour le NTSC, construire dans une copie du projet une cartouche dont `InitVideo` ignore `CONFIG` et écrit `VP` = 523 et `HP` = 844.
+- **Hasard :** le générateur du jeu (`$2A`, `$4F`) avance pendant le temps libre du processeur. Un petit objet de l'introduction peut donc s'arrêter ailleurs dès que la vitesse change un peu : ce n'est pas un bug.
+- **`--perfhud` :** le ciel de l'introduction est noir dans cette variante, depuis longtemps. Juger les couleurs sur la cartouche normale.
 - **Pointeurs :** ne rien ranger dans l'octet haut. Le 68000 l'ignore, Unicorn (`recomp_test`) non.
 - **rmac :** pas de priorité des opérateurs, tout est calculé de gauche à droite.
 
@@ -51,6 +56,6 @@ Les scripts utilisés étaient temporaires et ne sont pas dans le dépôt. La m�
 3. **Alignement :** cumul du compteur d'images du jeu (`$23`) depuis le début de la ville, puis la meilleure image voisine. La capture Jaguar est décalée d'un pixel à gauche et d'une ligne vers le bas.
 4. **Couleurs :** les deux palettes diffèrent ; associer chaque couleur NES à la couleur Jaguar la plus fréquente aux mêmes pixels.
 
-Les lignes rouges juste au-dessus et juste au-dessous du portrait de la fille existent sur la NES ; elles sont corrigées exprès dans `tools/rom_patches.py`, donc cet écart est normal. De même, l'ordre des sprites de l'introduction (gros devant les petits) diffère exprès de la NES.
+Les lignes rouges juste au-dessus et juste au-dessous du portrait de la fille existent sur la NES ; elles sont corrigées exprès dans `tools/rom_patches.py`, donc cet écart est normal. De même, l'ordre des sprites de l'introduction (gros devant les petits) diffère exprès de la NES. Limite connue : un sprite coupé par le bord haut ou gauche reste derrière les autres.
 
-Ne pas corriger : les limites entre zones que MAME montre une ligne plus tôt, les débris de l'explosion (hasard), les sprites coupés au bord de l'écran (voulu).
+Ne pas corriger : les limites entre zones que MAME montre une ligne plus tôt, les débris de l'explosion (hasard), les sprites coupés au bord de l'écran (voulu), la fine ligne bleue sous la ville (lignes 236 à 239, présente sur la NES).
