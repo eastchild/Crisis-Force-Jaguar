@@ -1,19 +1,20 @@
-# Relais : état du projet au 2026-12-25
+# Relais : état du projet au 2026-12-26
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-troisième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-quatrième retour »).
 
 ## Où on en est
 
 - Branche `feat/upgrade`, commits locaux, pas encore poussés. `dist/` et `output/` ne sont pas dans git.
-- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code (`7bbf00e`).
-- L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC.
+- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code (commit « Son : la musique et les bruitages ne se coupent plus »).
+- L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC. Validée à la main par l'utilisateur le 2026-12-26 (émulateur non précisé).
 - Autour de l'image, tout est noir en NTSC et en PAL : haut et bas (`strip_obj`), côtés (`HDB` / `HDE` dans `InitVideo`).
 - Dans l'introduction seulement, les gros sprites passent devant les petits (`.lintro` dans `nes_hle.s`). Coût en NTSC (JagMCP, 3000 images) : 2164 images affichées contre 2172 avant, surtout dans la scène des ennemis.
-- Derniers contrôles : `recomp_test` à 0 échec, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL, JagMCP forcé en NTSC. La version `7bbf00e` n'a pas été revue dans jagemu (la précédente, oui).
+- Son : deux voies de plus que la NES, la musique et les bruitages ne se coupent plus (`_sound_patches` dans `rom_patches.py`, registres fictifs `$4018`-`$401C`, `dsp.s`). Deux bruitages en même temps se coupent toujours, selon la priorité du jeu.
+- Derniers contrôles : `recomp_test` à 0 échec, `sound_test` à 0 écart, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL. Vitesse inchangée par le son (`jagrun`, et JagMCP en PAL). Cette version n'a pas été essayée dans l'interface de jagemu, Virtual Jaguar ni BigPEmu.
 
 ## À faire
 
-1. **Essai à la main de l'introduction** dans jagemu, Virtual Jaguar, puis BigPEmu, avec les cartouches actuelles de `dist/` : ordre des sprites à l'arrivée des nuages et des ennemis, bords noirs.
+1. **Écoute à la main** dans jagemu, Virtual Jaguar, puis BigPEmu, avec les cartouches actuelles de `dist/` : équilibre entre la musique et les tirs, batterie, pause, changements de musique (boss, fin de niveau). Personne n'a encore jugé le son à l'oreille. Tous les carrés partagent `MIX_PULSE`, tous les bruits `MIX_NOISE` (`dsp.s`) : pour régler les bruitages ou la batterie à part, leur donner leur propre coefficient dans l'interruption I2S.
 2. **Matériel réel** : jamais essayé.
 3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
 4. **Retard restant en jeu**, mesuré dans jagrun (NTSC, 900 champs, démarrage compris) : 48 à 98 images selon le niveau. La NES ralentit aussi, donc zéro n'est pas le but. Pistes : `hle_sprites`, copie de l'OAM (`rt_wr_4014`), `WriteBitmap8At`.
@@ -29,6 +30,8 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 - **JagMCP est en PAL :** `CONFIG` y vaut PAL, donc ses mesures sont celles du PAL (20 % de temps en plus par image). Pour le NTSC, construire dans une copie du projet une cartouche dont `InitVideo` ignore `CONFIG` et écrit `VP` = 523 et `HP` = 844.
 - **Hasard :** le générateur du jeu (`$2A`, `$4F`) avance pendant le temps libre du processeur. Un petit objet de l'introduction peut donc s'arrêter ailleurs dès que la vitesse change un peu : ce n'est pas un bug.
 - **`--perfhud` :** le ciel de l'introduction est noir dans cette variante, depuis longtemps. Juger les couleurs sur la cartouche normale.
+- **Registres `$4018`-`$401D` :** ils n'existent pas sur la NES. Le pilote modifié y écrit (`$401D` = sans effet), et `nes_probe`, `rt_wr_ind` et `dsp.s` doivent rester d'accord.
+- **Son `$69` :** il lance une musique en finissant. Une musique qui démarre doit donc continuer de l'arrêter.
 - **Pointeurs :** ne rien ranger dans l'octet haut. Le 68000 l'ignore, Unicorn (`recomp_test`) non.
 - **rmac :** pas de priorité des opérateurs, tout est calculé de gauche à droite.
 
@@ -41,6 +44,8 @@ Il faut la ROM d'origine (`CRISIS_FORCE_ROM`, dossier du projet ou dossier paren
 | Cartouche normale (`output/CrisisForce.j64`) | `python build.py` |
 | Variantes de `dist/` | `python build.py --perfhud`, `--diagol` ou `--nodraw` |
 | Code recompilé contre la NES | `python tools/recomp_test.py 900 [niveau]`, avec `--2p`, `--options` ou `--interp` |
+| Son : musique et bruitages indépendants | `python tools/sound_test.py` |
+| Son de la console en WAV | `jagrun --frames 1500 --wav son.wav output/CrisisForce.j64` (jaguar-tools), après `python build.py --autotest --stage 1` |
 | Tous les niveaux, NTSC et PAL | `python tools/jagrun_stages.py` |
 | Contrôle dans MAME | `python tools/mame_stages.py 1,2,5` |
 

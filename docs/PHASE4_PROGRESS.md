@@ -645,6 +645,24 @@ Un petit objet de l'introduction peut s'arrêter à une autre hauteur d'une vers
 
 **Vérifications :** `recomp_test` à 0 échec (9 passes) ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège.
 
+## Vingt-quatrième retour : la musique et les bruitages ne se coupent plus
+
+La NES a 5 voies : 2 carrés, triangle, bruit, DMC. Sur Jaguar, le DSP mélange les voies par calcul, vers 2 sorties (gauche, droite) : leur nombre ne dépend que de son temps libre.
+
+**Conflits du jeu d'origine** (pilote son, banque 12 ; mesurés sur 2 400 images des niveaux 1, 2, 4 et 7) :
+
+- les bruitages (piste 4) prennent le carré 1 : 87 à 92 % des écritures de la mélodie étaient jetées (`$88C4`) ;
+- la batterie (sons 1 à 6) et les explosions partagent la voie de bruit (piste 5) : 44 à 68 % des coups de batterie n'étaient pas joués ;
+- le DMC ne sert qu'à la musique : pas de conflit.
+
+**Correction :** deux voies de plus dans `dsp.s`, aux registres fictifs `$4018`-`$401B` (carré des bruitages) et `$401C` (batterie, dont les trois suites de notes sont dans le DSP). `rom_patches.py` y dirige les pistes 4 et la batterie. Une musique qui démarre n'arrête plus les bruitages en cours, sauf les sons `$61` et plus (`$69` lance lui-même une musique en finissant).
+
+**Inchangé :** deux bruitages en même temps se coupent toujours selon la priorité du jeu.
+
+**Coût :** interruption audio du DSP de 192 à 217 instructions en moyenne (300 au plus) pour 1 024 cycles par échantillon ; vitesse du jeu identique à quelques images près.
+
+**Vérifications :** `tools/sound_test.py` (15 musiques : écritures identiques avec et sans bruitages) ; vrai code DSP dans `jrisc` : volume moyen des carrés 1,31 (musique) + 2,02 (bruitages) = 3,33 ensemble, contre 2,92 avant ; son de `jagrun` (niveau 1) sans saturation, crête à 31 % ; `recomp_test` et `jagrun_stages` sans erreur.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.

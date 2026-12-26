@@ -192,6 +192,39 @@ PORTRAIT_IRQ4 = 0xEF6F    # LDA #$CA (54 -> 53)
 PORTRAIT_OFF = 0xEF78     # JSR $ED2F -> 3 NOP
 
 
+# ---------------------------------------------------------------------------
+# Son (pilote, banque 12) : le DSP a deux voies de plus que la NES, aux
+# registres fictifs $4018-$401B (carré des bruitages, comme $4000-$4003) et
+# $401C (batterie : son 1 à 6, plus = silence). Routines placées dans les octets
+# que ces changements libèrent.
+# ---------------------------------------------------------------------------
+def _sound_patches():
+    def at(addr, old, new):
+        return 12 * 8192 + addr - 0x8000, bytes.fromhex(old), bytes.fromhex(new)
+    return [
+        # Registres des pistes 3 et 4. Piste 3 (batterie) : ses silences vont à $401D,
+        # sans effet, au lieu du bruit $400C ; piste 4 (bruitages) : $4018
+        at(0x81CF, '0c00', '1d18'),
+        # La mélodie (piste 0) garde $4000 : plus muette pendant un bruitage, ni à
+        # relancer quand il finit
+        at(0x8321, '8d0040', '8d1840'),
+        at(0x8326, '8d0140', '8d1940'),
+        at(0x88C7, 'f005', 'eaea'),
+        at(0x8195, 'd0f0', 'eaea'),              # fin de pause : mélodie toujours relancée
+        # Batterie (sons 1 à 6) jouée par le DSP : la piste 5 (bruit) reste aux
+        # bruitages. CMP #7 / BCS $8028 / STA $401C / RTS
+        # $8019 : LDA $068B / CMP #$61 / LDX #6 / BCS +2 / LDX #4 / JMP $813B
+        at(0x8011, 'c906b013a576f006a578c9029009a5ee18690185eed015',
+           'c907b0138d1c4060' + 'ad8b06c961a206b002a2044c3b81' + 'ea'),
+        # Une musique qui démarre n'arrête plus les bruitages, sauf $61 et plus
+        # ($69 lance lui-même une musique en finissant)
+        at(0x802C, '203981', '201980'),
+        # Silence général : STA $400C / STA $4018 / STA $401C / RTS
+        at(0x8157, '8d0c40', '203283'),
+        at(0x8331, 'ad8606f005203c83a6ec60', '608d0c408d18408d1c4060'),
+    ]
+
+
 def patches():
     """[(décalage dans la PRG-ROM, octets attendus ou None, nouveaux octets)]"""
     base = MENU_BANK * 8192 - 0xA000
@@ -209,7 +242,7 @@ def patches():
         (15 * 8192 + PORTRAIT_IRQ3 - 0xE000, bytes([0xA9, 0xF2]), bytes([0xA9, 0xF1])),
         (15 * 8192 + PORTRAIT_IRQ4 - 0xE000, bytes([0xA9, 0xCA]), bytes([0xA9, 0xCB])),
         (15 * 8192 + PORTRAIT_OFF - 0xE000, bytes([0x20, 0x2F, 0xED]), bytes([0xEA] * 3)),
-    ]
+    ] + _sound_patches()
 
 
 def apply(prg):

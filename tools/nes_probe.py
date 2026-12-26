@@ -128,7 +128,7 @@ class NES:
             self.ram[addr & 0x7FF] = val
         elif addr < 0x4000:
             self.ppu_write(addr & 7, val)
-        elif 0x4000 <= addr <= 0x4013 or addr == 0x4015 or addr == 0x4017:
+        elif 0x4000 <= addr <= 0x4013 or addr == 0x4015 or 0x4017 <= addr <= 0x401F:   # $4018+ : voies ajoutées
             # Registres APU : journalisés pour la capture du son (apu_capture.py)
             if self.apu_log is not None:
                 self.apu_log.append((addr, val))

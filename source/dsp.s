@@ -5,7 +5,7 @@
 ;; Inclus par main.s en mode .dsp (assemblé pour D_RAM, copié par InitDSP).
 ;;
 ;; Le 68000 (rt_wr_apu, nes_runtime.s) dépose chaque écriture de registre
-;; APU ($4000-$4017) dans l'anneau dsp_ring : long = (registre << 8) | valeur,
+;; APU ($4000-$401F) dans l'anneau dsp_ring : long = (registre << 8) | valeur,
 ;; puis avance dsp_ring_wr. Le DSP :
 ;;   - boucle principale (banc 1) : applique les écritures (registres des
 ;;     voies, compteurs de durée, enveloppes, sweep, DMC), fait tourner le
@@ -14,6 +14,10 @@
 ;;   - interruption I2S (banc 0) : un échantillon à 25 971 Hz à partir de
 ;;     dsp_params : 2 carrés, triangle, bruit LFSR, DMC (DPCM décodé à la
 ;;     volée depuis la PRG-ROM), mixage, filtre anti-continu.
+;;
+;; Deux voies de plus que la NES (écritures : tools/rom_patches.py) : un carré
+;; pour les bruitages ($4018-$401B) et un bruit pour la batterie ($401C). La
+;; musique et les bruitages ne se coupent plus.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 DSP_SCLK        equ 15                 ; 26 593 900 / (64 * 16) = 25 971 Hz
@@ -46,6 +50,11 @@ P_DMCLOOP   equ 15
 P_DMCLVTRIG equ 16                     ; incrémenté : niveau direct ($4011)
 P_DMCLEVEL  equ 17
 P_DMCSTOP   equ 18                     ; incrémenté : arrêt ($4015 bit 4 à 0)
+P_P3INC     equ 19                     ; carré des bruitages (puis rapport, volume)
+P_P3DUTY    equ 20
+P_P3VOL     equ 21
+P_DRUMINC   equ 22                     ; bruit de la batterie
+P_DRUMVOL   equ 23
 
 ;; État d'une voie carrée (longs, index pour load (r15+n))
 C_DUTY      equ 1
@@ -142,9 +151,12 @@ dsp_start:
     movei   #dsp_sample_count,r23
     movei   #QF_SAMPLES,r24
     moveq   #0,r25
-    ;; Carré 1 : sweep en complément à un
+    ;; Carré 1 (et bruitages, écrits pour lui) : sweep en complément à un
     movei   #dsp_ch_p1,r15
     moveq   #1,r0
+    store   r0,(r15+C_ONES)
+    movei   #dsp_ch_p3,r15
+    nop
     store   r0,(r15+C_ONES)
 
 dsp_main:
@@ -379,6 +391,55 @@ dsp_w_n_3:
     jump    t,(r0)
     nop
 
+;; Carré des bruitages ($4018-$401B) : mêmes écritures que le carré 1
+dsp_w_p3_0:
+    movei   #dsp_ch_p3,r15
+    movei   #dsp_w_env,r0
+    jump    t,(r0)
+    nop
+dsp_w_p3_1:
+    movei   #dsp_ch_p3,r15
+    movei   #dsp_w_sweep,r0
+    jump    t,(r0)
+    nop
+dsp_w_p3_2:
+    movei   #dsp_ch_p3,r15
+    movei   #dsp_w_tlo,r0
+    jump    t,(r0)
+    nop
+dsp_w_p3_3:
+    movei   #dsp_ch_p3,r15
+    movei   #dsp_w_thi,r0
+    jump    t,(r0)
+    nop
+
+;; $401C : son de batterie 1 à 6 (pair : 4 fois plus rapide), plus = silence
+dsp_w_drum:
+    movei   #dsp_drum_seq,r1
+    moveq   #0,r2                      ; pas de suite : dsp_drum_clock coupe la voie
+    subq    #1,r3
+    moveq   #6,r0
+    cmp     r0,r3
+    jr      cc,dsp_wd_set
+    nop
+    move    r3,r2
+    shrq    #1,r2
+    shlq    #2,r2
+    movei   #dsp_drum_table,r0
+    add     r0,r2
+    load    (r2),r2
+    or      r2,r2                      ; résultat du load lu (bogue du scoreboard)
+dsp_wd_set:
+    store   r2,(r1)                    ; note suivante
+    moveq   #1,r0
+    addq    #4,r1
+    store   r0,(r1)                    ; jouée au prochain quart de trame
+    and     r0,r3
+    shlq    #1,r3
+    addq    #4,r1
+    jump    t,(r28)
+    store   r3,(r1)                    ; décalage des durées
+
 ;; $4010 : IL-- RRRR (boucle, débit)
 dsp_w_d_0:
     move    r3,r0
@@ -434,6 +495,11 @@ dsp_w_status:
     movei   #dsp_w_enable,r4
     movei   #dsp_ch_p1,r15
     moveq   #1,r2
+    move    pc,r29
+    jump    t,(r4)
+    addqt   #6,r29
+    movei   #dsp_ch_p3,r15
+    moveq   #1,r2                      ; bruitages : même bit que le carré 1
     move    pc,r29
     jump    t,(r4)
     addqt   #6,r29
@@ -511,15 +577,23 @@ dsp_w_none:
 ;; Séquenceur de trame ; retour par (r29)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; Quart de trame : enveloppes (carrés, bruit) et compteur linéaire
+;; Quart de trame : batterie, enveloppes (carrés, bruit) et compteur linéaire
 dsp_quarter:
     move    r29,r27                    ; (r27 du banc 1 : libre)
+    movei   #dsp_drum_clock,r6
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
     movei   #dsp_ch_p1,r15
     movei   #dsp_env_clock,r6
     move    pc,r26
     jump    t,(r6)
     addqt   #6,r26
     movei   #dsp_ch_p2,r15
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
+    movei   #dsp_ch_p3,r15
     move    pc,r26
     jump    t,(r6)
     addqt   #6,r26
@@ -552,6 +626,52 @@ dsp_q_linset:
 dsp_q_end:
     jump    t,(r27)
     nop
+
+;; Batterie : note suivante quand la durée est écoulée ; retour par (r26)
+dsp_drum_clock:
+    movei   #dsp_drum_div,r4
+    load    (r4),r0
+    subq    #1,r0
+    jump    ne,(r26)
+    store   r0,(r4)                    ; (délai)
+    movei   #dsp_drum_seq,r5
+    moveq   #1,r1                      ; suite finie : revoir au prochain quart
+    moveq   #0,r2                      ; et volume nul
+    movei   #dsp_dc_set,r6
+    load    (r5),r3
+    cmpq    #0,r3
+    jump    eq,(r6)
+    nop
+    load    (r3),r0                    ; durée (octet haut), volume, période
+    addq    #4,r3
+    cmpq    #0,r0
+    jr      ne,dsp_dc_note
+    nop
+    jump    t,(r6)
+    store   r0,(r5)                    ; (délai) fin
+dsp_dc_note:
+    store   r3,(r5)
+    move    r0,r1
+    shrq    #8,r1
+    movei   #dsp_drum_shift,r2
+    load    (r2),r2
+    sh      r2,r1
+    moveq   #15,r3
+    and     r0,r3
+    shlq    #2,r3
+    movei   #dsp_noise_rate,r2
+    add     r2,r3
+    load    (r3),r3
+    or      r3,r3                      ; résultat du load lu (bogue du scoreboard)
+    store   r3,(r14+P_DRUMINC)
+    move    r0,r2
+    shrq    #4,r2
+    moveq   #15,r3
+    and     r3,r2
+dsp_dc_set:
+    store   r1,(r4)
+    jump    t,(r26)
+    store   r2,(r14+P_DRUMVOL)
 
 ;; Enveloppe de la voie r15 ; retour par (r26)
 dsp_env_clock:
@@ -613,11 +733,19 @@ dsp_half:
     move    pc,r26
     jump    t,(r6)
     addqt   #6,r26
+    movei   #dsp_ch_p3,r15
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
     movei   #dsp_ch_noise,r15
     move    pc,r26
     jump    t,(r6)
     addqt   #6,r26
     movei   #dsp_sweep_clock,r6
+    movei   #dsp_ch_p3,r15
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
     movei   #dsp_ch_p1,r15
     move    pc,r26
     jump    t,(r6)
@@ -730,6 +858,11 @@ dsp_update:
     addqt   #6,r26
     movei   #dsp_ch_p2,r15
     moveq   #P_P2INC,r16
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
+    movei   #dsp_ch_p3,r15
+    moveq   #P_P3INC,r16
     move    pc,r26
     jump    t,(r6)
     addqt   #6,r26
@@ -899,6 +1032,20 @@ dsp_p1_off:
     load    (r14+P_P2VOL),r17
 dsp_p2_off:
     add     r17,r16
+    ;; Carré des bruitages (phase en RAM : plus de registre libre)
+    movei   #dsp_p3_phase,r24
+    load    (r24),r18
+    load    (r14+P_P3INC),r15
+    add     r15,r18
+    store   r18,(r24)
+    load    (r14+P_P3DUTY),r15
+    moveq   #0,r17
+    cmp     r15,r18
+    jr      cc,dsp_p3_off
+    nop
+    load    (r14+P_P3VOL),r17
+dsp_p3_off:
+    add     r17,r16
     ;; Triangle : 32 pas, 15 -> 0 -> 15
     load    (r14+P_TRIINC),r15
     add     r15,r3
@@ -944,6 +1091,47 @@ dsp_noise_done:
     nop
     load    (r14+P_NOISEVOL),r23
 dsp_noise_off:
+    ;; Batterie : second bruit (état en RAM), arrêté quand elle se tait
+    load    (r14+P_DRUMVOL),r28
+    cmpq    #0,r28
+    movei   #dsp_dr_off,r25
+    jump    eq,(r25)
+    nop
+    movei   #dsp_drum_acc,r24
+    load    (r24),r15
+    load    (r14+P_DRUMINC),r17
+    add     r17,r15
+    addq    #4,r24
+    load    (r24),r22                  ; LFSR
+    moveq   #4,r18
+    moveq   #1,r21
+    movei   #$10000,r20
+dsp_dr_loop:
+    cmp     r20,r15
+    jr      cs,dsp_dr_done
+    nop
+    sub     r20,r15
+    move    r22,r17
+    shrq    #1,r17
+    xor     r22,r17
+    and     r21,r17
+    shlq    #14,r17
+    shrq    #1,r22
+    or      r17,r22
+    subq    #1,r18
+    jr      ne,dsp_dr_loop
+    nop
+    shlq    #16,r15
+    shrq    #16,r15
+dsp_dr_done:
+    store   r22,(r24)
+    subq    #4,r24
+    store   r15,(r24)
+    btst    #0,r22
+    jr      ne,dsp_dr_off
+    nop
+    add     r28,r23
+dsp_dr_off:
     ;; DMC : niveau direct ($4011) et arrêt ($4015 bit 4 à 0)
     movei   #dsp_dmc_seen,r24
     load    (r14+P_DMCLVTRIG),r15
@@ -1088,7 +1276,7 @@ dsp_clip_notlo:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
     .long
-;; Registres $4000-$4017 -> routine d'écriture
+;; Registres $4000-$401F -> routine d'écriture
 dsp_reg_table:
     dc.l    dsp_w_p1_0,dsp_w_p1_1,dsp_w_p1_2,dsp_w_p1_3
     dc.l    dsp_w_p2_0,dsp_w_p2_1,dsp_w_p2_2,dsp_w_p2_3
@@ -1096,8 +1284,8 @@ dsp_reg_table:
     dc.l    dsp_w_n_0,dsp_w_none,dsp_w_n_2,dsp_w_n_3
     dc.l    dsp_w_d_0,dsp_w_d_1,dsp_w_d_2,dsp_w_d_3
     dc.l    dsp_w_none,dsp_w_status,dsp_w_none,dsp_w_frame
-    dc.l    dsp_w_none,dsp_w_none,dsp_w_none,dsp_w_none
-    dc.l    dsp_w_none,dsp_w_none,dsp_w_none,dsp_w_none
+    dc.l    dsp_w_p3_0,dsp_w_p3_1,dsp_w_p3_2,dsp_w_p3_3
+    dc.l    dsp_w_drum,dsp_w_none,dsp_w_none,dsp_w_none
 
 ;; Durées (index = valeur >> 3)
 dsp_length_table:
@@ -1118,17 +1306,30 @@ dsp_dmc_rate:
     dc.l    10553,11886,13284,14114,15792,17782,19985,21106
     dc.l    23772,28228,31805,35284,42608,53768,62727,83636
 
+;; Batterie, sons 1-2, 3-4 et 5-6 de la ROM ($B385-$B3B3) : (quarts de trame
+;; << 8) | volume << 4 | période, 0 = fin. Sons pairs : durées / 4.
+dsp_drum_table: dc.l    dsp_drum_a,dsp_drum_b,dsp_drum_c
+dsp_drum_a:     dc.l    $452,$411,0
+dsp_drum_b:     dc.l    $452,$1441,$1431,$1421,$1411,$1411,0
+dsp_drum_c:     dc.l    $4CE,$476,$434,$443,$424,$413,$412,$412,0
+
 ;; État des voies
 dsp_ch_p1:      dcb.l   CH_SIZE,0
 dsp_ch_p2:      dcb.l   CH_SIZE,0
+dsp_ch_p3:      dcb.l   CH_SIZE,0      ; bruitages
 dsp_ch_tri:     dcb.l   CH_SIZE,0
 dsp_ch_noise:   dcb.l   CH_SIZE,0
 dsp_dmc_seen:   dc.l    0,0            ; derniers niveau direct / arrêt vus par l'ISR
+dsp_p3_phase:   dc.l    0
+dsp_drum_acc:   dc.l    0,1            ; accumulateur, LFSR
+dsp_drum_seq:   dc.l    0              ; note suivante (0 = aucune)
+dsp_drum_div:   dc.l    1              ; quarts de trame avant elle
+dsp_drum_shift: dc.l    0
 dsp_dmc_start:  dc.l    0
 dsp_dmc_length: dc.l    1
 dsp_sample_count: dc.l  0
 ;; Paramètres de synthèse (index 0 inutilisé)
-dsp_params:     dcb.l   20,0
+dsp_params:     dcb.l   24,0
 ;; Anneau des écritures APU (68000 -> DSP)
 dsp_ring_wr:    dc.l    0
 dsp_ring:       dcb.l   64,0

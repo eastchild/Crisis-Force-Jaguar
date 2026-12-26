@@ -44,7 +44,7 @@ def capture_writes(seconds, stage):
     orig = NES.__setitem__
 
     def setitem(self, addr, val):
-        if 0x4000 <= addr <= 0x4017 and addr != 0x4014 and addr != 0x4016:
+        if 0x4000 <= addr <= 0x401F and addr != 0x4014 and addr != 0x4016:
             log.append((cpu.processorCycles, addr, val & 0xFF))
         orig(self, addr, val)
     NES.__setitem__ = setitem

@@ -269,7 +269,7 @@ rt_wr_ind:
     beq     rt_wr_4014
     cmpi.w  #$4016,d4
     beq     rt_wr_4016
-    cmpi.w  #$4018,d4
+    cmpi.w  #$4020,d4                  ; $4018-$401C : voies ajoutées (rom_patches.py)
     bcc.s   rt_wr_none
     bra     rt_wr_apu
 

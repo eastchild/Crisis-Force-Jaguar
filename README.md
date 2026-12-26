@@ -35,6 +35,8 @@ The whole game runs from the original NES ROM.
   the game's HUD always on top.
 - **Sound** (`source/dsp.s`): the NES APU (two pulse channels, triangle, noise, DMC) is
   synthesised on the Jaguar's DSP (Jerry) from the game's own register writes, output in I2S.
+  Two extra voices (a pulse for the sound effects, a noise for the drums) keep the music and
+  the effects from cutting each other, as they do on the NES.
 - **Hardware rules**: the build checks the 68000 and RISC code against the rules the real
   console enforces but emulators do not (`tools/check_hw_rules.py`).
 
@@ -134,7 +136,8 @@ Le jeu complet tourne à partir de la ROM NES d'origine.
   Processor affiche les bandes et les calques, le HUD du jeu toujours au-dessus.
 - **Son** (`source/dsp.s`) : l'APU de la NES (deux voies carrées, triangle, bruit, DMC) est
   synthétisée sur le DSP de la Jaguar (Jerry) à partir des écritures du jeu dans ses
-  registres, en sortie I2S.
+  registres, en sortie I2S. Deux voies de plus (un carré pour les bruitages, un bruit pour la
+  batterie) évitent que la musique et les bruitages se coupent, comme sur la NES.
 - **Règles matérielles** : la compilation vérifie le code 68000 et RISC contre les règles que
   la vraie console impose et que les émulateurs ignorent (`tools/check_hw_rules.py`).
 
