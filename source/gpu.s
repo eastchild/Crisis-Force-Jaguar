@@ -14,10 +14,29 @@
 ;;   2. efface les sprites du rendu précédent dans les deux calques (devant /
 ;;      derrière le décor) et y dessine les 64 sprites de l'OAM, de 63 à 0
 ;;      (le sprite 0 finit au-dessus) : pixel = 16 + palette*4 + couleur ;
-;;   3. attend la fin de la dernière copie au blitter, remet gpu_busy à 0.
+;;   3. écrit la liste d'objets de cette image dans ol_wbuf (gpu_ol) ;
+;;   4. attend la fin de la dernière copie au blitter, remet gpu_busy à 0.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+;; Variables du rendu du décor : longs de gb_vars
+GB_LEFT     equ 0                      ; bandes restantes
+GB_BAND     equ 1                      ; bande courante
+GB_PLANE    equ 2                      ; plan de la bande
+GB_CACHE    equ 3                      ; cache du plan
+GB_ROW      equ 4                      ; rangée logique courante (0-59)
+GB_ROWS     equ 5                      ; rangées restantes
+GB_LX       equ 6                      ; colonne logique de départ
+GB_TWOCOL   equ 7                      ; dernière colonne visible (0-63 ; >= 32 : 2 nametables)
+GB_C0       equ 8                      ; première colonne visible
+GB_NY       equ 9                      ; rangée dans la nametable (0-29)
+GB_LY       equ 10                     ; rangée logique (0/1)
+
 gpu_start:
+    .if ^^defined NODRAW
+    movei   #gpu_ol,r0                 ; aucun rendu : une seule liste, avec le HUD
+    jump    t,(r0)
+    nop
+    .endif
     movei   #gpu_busy,r20
 gpu_wait:
     load    (r20),r0
@@ -34,49 +53,16 @@ gpu_delay:
 
 gpu_go:
     ;; (VRAM et OAM recopiées par le 68000 dans TakeSnapshot)
+    .if ^^defined JAGDEBUG
     movei   #gpu_dbg,r1
     moveq   #1,r0
     store   r0,(r1)
-    movei   #gpu_bg,r0
-    movei   #gpu_bg_ret,r28
-    jump    t,(r0)
-    nop
-gpu_bg_ret:
-    movei   #gpu_dbg,r1
-    moveq   #2,r0
-    store   r0,(r1)
-    movei   #gpu_sprites,r0
-    movei   #gpu_spr_ret,r28
-    jump    t,(r0)
-    nop
-gpu_spr_ret:
-    movei   #gpu_dbg,r1
-    moveq   #4,r0
-    store   r0,(r1)
-    ;; dernière copie de tuile au blitter finie avant de rendre la main
-    movei   #B_CMD,r1
-gpu_end_bwait:
-    load    (r1),r0
-    btst    #0,r0
-    jr      eq,gpu_end_bwait
-    nop
-    .if ^^defined PERFHUD
-    movei   #VC,r1                     ; fin du rendu (demi-ligne) pour le HUD
-    loadw   (r1),r0
-    movei   #gpu_end_vc,r1
-    store   r0,(r1)
     .endif
-    moveq   #0,r0
-    movei   #gpu_busy,r20
-    store   r0,(r20)
-    movei   #gpu_wait,r0
-    jump    t,(r0)
-    nop
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Décor, bande par bande (snap_bands) : seules les rangées de tuiles visibles
 ;; dans la bande sont mises à jour, dans le plan de la bande, avec ses banques
-;; CHR. Variables en RAM GPU (gb_*) ; rangée : gpu_bg_rowdraw (retour r31).
+;; CHR. Variables en RAM GPU (gb_vars) ; rangée : gpu_bg_rowdraw (retour r31).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 gpu_bg:
@@ -97,23 +83,20 @@ gpu_bg:
     movei   #256,r10                   ; ligne du plan
     moveq   #4,r12                     ; rangée suivante du cache de tuiles - 4
     movei   #$3FF,r13
+    movei   #gb_vars,r14
     movei   #snap_nbands,r0
     load    (r0),r0
-    movei   #gb_left,r1
-    store   r0,(r1)
+    store   r0,(r14)
     movei   #snap_bands,r0
-    movei   #gb_band,r1
-    store   r0,(r1)
+    store   r0,(r14+GB_BAND)
 gpu_bg_band:
-    movei   #gb_left,r1
-    load    (r1),r0
+    load    (r14),r0
     cmpq    #0,r0
-    movei   #gpu_bg_end,r2
+    movei   #gpu_sprites,r2            ; plus de bande : sprites
     jump    eq,(r2)
     subq    #1,r0
-    store   r0,(r1)
-    movei   #gb_band,r1
-    load    (r1),r20                   ; r20 = bande
+    store   r0,(r14)
+    load    (r14+GB_BAND),r20          ; r20 = bande
     move    r20,r15                    ; (adressage indexé : r14/r15 seulement)
     ;; table de motifs du décor ($2000 bit 4) et banques CHR
     move    r20,r0
@@ -133,14 +116,12 @@ gpu_bg_band:
     shlq    #4,r1
     movei   #bg_planes,r2
     add     r2,r1
-    movei   #gb_plane,r2
-    store   r1,(r2)
+    store   r1,(r14+GB_PLANE)
     movei   #CACHE_BYTES,r1
     mult    r0,r1
     movei   #bg_cache,r2
     add     r2,r1
-    movei   #gb_cache,r2
-    store   r1,(r2)
+    store   r1,(r14+GB_CACHE)
     ;; rangées : de B_Y >> 3 sur ((B_Y & 7) + hauteur + 7) >> 3 rangées
     load    (r15+1),r1                 ; long B_X..B_Y : Y dans le mot bas
     shlq    #16,r1
@@ -155,8 +136,7 @@ gpu_bg_ymod:
 gpu_bg_yok:
     move    r1,r3
     shrq    #3,r3                      ; première rangée (0-59)
-    movei   #gb_row,r2
-    store   r3,(r2)
+    store   r3,(r14+GB_ROW)
     moveq   #7,r3
     and     r1,r3
     load    (r15),r4                   ; B_LINE0 << 16 | B_LINE1
@@ -173,14 +153,13 @@ gpu_bg_yok:
     add     r5,r3
     addq    #7,r3
     shrq    #3,r3                      ; nombre de rangées
-    movei   #31,r2
+    moveq   #31,r2
     cmp     r2,r3
     jr      mi,gpu_bg_rowsok           ; au plus 31 rangées
     nop
     move    r2,r3
 gpu_bg_rowsok:
-    movei   #gb_rows,r2
-    store   r3,(r2)
+    store   r3,(r14+GB_ROWS)
     ;; colonne logique de départ et besoin d'une 2e nametable
     load    (r15+1),r1
     shrq    #16,r1                     ; X logique (mot haut)
@@ -188,31 +167,27 @@ gpu_bg_rowsok:
     shrq    #8,r2
     moveq   #1,r3
     and     r3,r2
-    movei   #gb_lx,r3
-    store   r2,(r3)
+    store   r2,(r14+GB_LX)
     ;; colonnes visibles (X & $FF)..(X & $FF)+255 sur 64 : première colonne,
     ;; dernière (>= 32 : suite dans l'autre nametable)
     movei   #$FF,r3
     and     r3,r1
     move    r1,r2
     shrq    #3,r2
-    movei   #gb_c0,r3
-    store   r2,(r3)
+    store   r2,(r14+GB_C0)
     movei   #255,r2
     add     r2,r1
     shrq    #3,r1
-    movei   #gb_twocol,r3
-    store   r1,(r3)                    ; dernière colonne (0-63)
+    store   r1,(r14+GB_TWOCOL)         ; dernière colonne (0-63)
 gpu_bg_rowloop:
-    movei   #gb_rows,r1
-    load    (r1),r0
+    movei   #gb_vars,r14               ; (r14 : aussi dans gpu_bg_coldraw)
+    load    (r14+GB_ROWS),r0
     cmpq    #0,r0
     movei   #gpu_bg_nextband,r2
     jump    eq,(r2)
     subq    #1,r0
-    store   r0,(r1)
-    movei   #gb_row,r1
-    load    (r1),r2                    ; rangée logique 0-59
+    store   r0,(r14+GB_ROWS)
+    load    (r14+GB_ROW),r2            ; rangée logique 0-59
     move    r2,r3
     addq    #1,r3
     movei   #60,r4
@@ -221,26 +196,21 @@ gpu_bg_rowloop:
     nop
     moveq   #0,r3
 gpu_bg_rok:
-    store   r3,(r1)
+    store   r3,(r14+GB_ROW)
     ;; rangée logique -> rangée de nametable (0-29) et rangée logique (0/1)
     moveq   #0,r3                      ; ly
-    movei   #30,r4
+    moveq   #30,r4
     cmp     r4,r2
     jr      mi,gpu_bg_ly0
     nop
     sub     r4,r2
     moveq   #1,r3
 gpu_bg_ly0:
-    movei   #gb_ny,r4
-    store   r2,(r4)                    ; rangée dans la nametable
-    movei   #gb_ly,r4
-    store   r3,(r4)
-    movei   #gb_lx,r4
-    load    (r4),r5
-    movei   #gb_c0,r4
-    load    (r4),r3                    ; colonnes r3..r22-1
-    movei   #gb_twocol,r4
-    load    (r4),r22
+    store   r2,(r14+GB_NY)             ; rangée dans la nametable
+    store   r3,(r14+GB_LY)
+    load    (r14+GB_LX),r5
+    load    (r14+GB_C0),r3             ; colonnes r3..r22-1
+    load    (r14+GB_TWOCOL),r22
     addq    #1,r22
     movei   #33,r0
     cmp     r0,r22
@@ -252,8 +222,8 @@ gpu_bg_e1:
     move    pc,r31
     jump    t,(r6)
     addqt   #6,r31
-    movei   #gb_twocol,r4
-    load    (r4),r22
+    movei   #gb_vars,r14
+    load    (r14+GB_TWOCOL),r22
     movei   #32,r0
     cmp     r0,r22
     movei   #gpu_bg_rowloop,r1
@@ -261,8 +231,7 @@ gpu_bg_e1:
     nop
     subq    #31,r22                    ; colonnes 0..dernière-32
     moveq   #0,r3
-    movei   #gb_lx,r4
-    load    (r4),r5
+    load    (r14+GB_LX),r5
     moveq   #1,r0
     xor     r0,r5
     movei   #gpu_bg_coldraw,r6
@@ -273,47 +242,34 @@ gpu_bg_e1:
     jump    t,(r1)
     nop
 gpu_bg_nextband:
-    movei   #gb_band,r1
-    load    (r1),r0
+    load    (r14+GB_BAND),r0
     movei   #BAND_SIZE,r2
     add     r2,r0
-    store   r0,(r1)
+    store   r0,(r14+GB_BAND)
     movei   #gpu_bg_band,r1
     jump    t,(r1)
     nop
-gpu_bg_end:
-    jump    t,(r28)
-    nop
 
-;; Une rangée (gb_ny) de la nametable logique colonne r5 / rangée gb_ly
+;; Une rangée (GB_NY) de la nametable logique colonne r5 / rangée GB_LY
 ;; -> nametable physique (miroir) ; retour par (r31)
 gpu_bg_coldraw:
     movei   #snap_regs+SR_MIRROR,r0
     loadb   (r0),r0
-    movei   #gb_ly,r1
-    load    (r1),r1
+    load    (r14+GB_LY),r1
     cmpq    #0,r0
-    jr      eq,gpu_bg_mv               ; vertical : physique = colonne
+    jr      eq,gpu_bg_mok              ; vertical : physique = colonne
     nop
     cmpq    #1,r0
-    jr      eq,gpu_bg_mh               ; horizontal : physique = rangée
+    jr      ne,gpu_bg_mu               ; écran unique : 2 -> 0, 3 -> 1 (bit 0)
     nop
-    moveq   #1,r5
-    cmpq    #3,r0
-    jr      eq,gpu_bg_mok
-    nop
-    moveq   #0,r5                      ; écran unique A
-    jr      t,gpu_bg_mok
-    nop
-gpu_bg_mh:
-    move    r1,r5
-gpu_bg_mv:
+    move    r1,r0                      ; horizontal : physique = rangée
+gpu_bg_mu:
+    move    r0,r5
 gpu_bg_mok:
     move    r5,r1                      ; r1 = nametable physique (0/1)
     moveq   #1,r0
     and     r0,r1
-    movei   #gb_ny,r0
-    load    (r0),r2                    ; r2 = rangée (0-29)
+    load    (r14+GB_NY),r2             ; r2 = rangée (0-29)
     ;; r4 = snap_vram + nt*1024
     movei   #snap_vram,r4
     move    r1,r0
@@ -322,8 +278,7 @@ gpu_bg_mok:
     ;; r6 = plan + nt*NT_BYTES + rangée*2048
     movei   #NT_BYTES,r6
     mult    r1,r6
-    movei   #gb_plane,r0
-    load    (r0),r0
+    load    (r14+GB_PLANE),r0
     add     r0,r6
     move    r2,r0
     shlq    #11,r0
@@ -335,8 +290,7 @@ gpu_bg_mok:
     shlq    #5,r0
     add     r0,r5
     shlq    #2,r5
-    movei   #gb_cache,r0
-    load    (r0),r0
+    load    (r14+GB_CACHE),r0
     add     r0,r5
     move    r3,r0                      ; première colonne (r3) : clé r3
     shlq    #2,r0
@@ -673,50 +627,12 @@ gpu_bg_cwait:
     move    pc,r26
     jump    t,(r27)
     addqt   #6,r26
-gpu_bg_copy:
-    ;; tuile convertie (r11) -> plan : 8 rangées d'une phrase (8 pixels),
-    ;; pas de 256 ; accès par phrases (bus de 64 bits : moitié moins
-    ;; d'accès à la RAM principale qu'en longs). Adresses alignées phrase.
-    move    r11,r14
-    move    r3,r15
-    shlq    #3,r15
-    add     r6,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    loadp   (r14),r23                  ; phrase : long haut dans G_HIDATA
-    addq    #8,r14
-    storep  r23,(r15)                  ; G_HIDATA -> long haut
-    add     r10,r15
-    movei   #gpu_bg_next,r0
-    jump    t,(r0)
-    nop
-;; Tuile déjà convertie (r11) -> plan, au blitter (skill : copies au blitter ;
+    ;; Le blitter ne doit partir qu'une fois la dernière rangée écrite en RAM :
+    ;; relue (les accès externes du GPU se font dans l'ordre)
+    subq    #4,r21
+    load    (r21),r0
+    or      r0,r0
+;; Tuile convertie (r11) -> plan, au blitter (skill : copies au blitter ;
 ;; le GPU calcule la tuile suivante pendant la copie). Registres constants
 ;; posés par gpu_bg : A1 = plan (8 bpp, largeur 256), A2 = tuile (largeur 8),
 ;; mode phrase, pas (-8, +1) ; ici les pointeurs et B_COUNT (8 x 8 pixels).
@@ -794,6 +710,11 @@ gpu_bg_row1:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 gpu_sprites:
+    .if ^^defined JAGDEBUG
+    movei   #gpu_dbg,r1
+    moveq   #2,r0
+    store   r0,(r1)
+    .endif
     ;; Effacement des sprites dessinés la dernière fois dans ces deux calques
     ;; (rectangles notés au dessin : bien moins d'écritures qu'un effacement
     ;; complet au blitter)
@@ -811,9 +732,11 @@ gpu_sprites:
     move    pc,r26
     jump    t,(r2)
     addq    #6,r26
+    .if ^^defined JAGDEBUG
     movei   #gpu_dbg,r1
     moveq   #3,r0
     store   r0,(r1)
+    .endif
     ;; Priorité NES entre sprites : un sprite « derrière » de plus petit indice
     ;; masque aussi les sprites « devant » (le décor opaque passe devant les
     ;; deux) -> ses pixels effacent le calque devant (écart gs_delta)
@@ -825,9 +748,7 @@ gpu_sprites:
     movei   #gs_delta,r0
     store   r1,(r0)
     ;; Paramètres
-    movei   #snap_regs,r8
-    movei   #SR_CTRL,r0
-    add     r8,r0
+    movei   #snap_regs+SR_CTRL,r0
     loadb   (r0),r7                    ; $2000
     ;; Banques CHR des sprites par bande (le jeu les change en cours d'image,
     ;; ex. intro : banque vide sous la ligne 172) : table (fin de bande,
@@ -859,9 +780,8 @@ gsb_notlast:
     moveq   #$0F,r10
     movei   #$3FF,r13
     movei   #snap_oam+252,r4           ; sprite 63
-    moveq   #0,r0
-    bset    #6,r0                      ; 64 sprites
-    move    r0,r5
+    moveq   #0,r5
+    bset    #6,r5                      ; 64 sprites
 gpu_spr_loop:
     load    (r4),r1                    ; y | tuile | attr | x
     move    r1,r11
@@ -1227,26 +1147,292 @@ gpu_spr_next:
     addq    #4,r0
     load    (r0),r2
     store   r1,(r2)
-    ;; Lignes occupées par chaque calque : la liste d'objets n'affiche que
-    ;; celles-là (l'OP, prioritaire sur le 68000, ne lit plus des lignes vides)
-    movei   #gpu_spr_ext,r25
-    movei   #gs_logf,r0
-    movei   #gs_extf,r1
-    move    pc,r26
-    jump    t,(r25)
-    addqt   #6,r26
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Liste d'objets de l'image rendue, dans le tampon maître libre (ol_wbuf) :
+;; sprites derrière, décor (par bande, jusqu'à 4 morceaux selon le défilement),
+;; sprites devant, puis les objets fixes de ol_tail et STOP. Les deux branches
+;; de tête sont déjà dans le tampon (InitObjectLists). Le 68000 l'affiche à la
+;; VBL (jag_vbl, RefreshOL).
+;; r15 = objet suivant, r16 = son adresse dans ObjectList (phrases : LINK),
+;; r17 = a_ypos, r18 = a_xpos, r19 = PITCH | DWIDTH | DEPTH, r23 = $FFF,
+;; r24 = $2001, r25 = tampon, r27 = gol_obj
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+gpu_ol:
+    movei   #ol_wbuf,r0
+    load    (r0),r15
+    move    r15,r25
+    addq    #16,r15
+    movei   #ObjectList+16,r16
+    shrq    #3,r16
+    movei   #a_ypos,r0
+    loadw   (r0),r17
+    movei   #a_xpos,r0
+    loadw   (r0),r18
+    movei   #(NES_PITCH_PHRASES<<18)|(1<<15)|O_DEPTH8,r19
+    movei   #$FFF,r23
+    movei   #snap_regs+SR_MASK,r0
+    loadb   (r0),r24
+    movei   #gol_obj,r27
     movei   #gs_logb,r0
-    movei   #gs_extb,r1
-    move    pc,r26
-    jump    t,(r25)
-    addqt   #6,r26
-    jump    t,(r28)
+    movei   #snap_behind,r1
+    movei   #gol_layer,r7
+    move    pc,r30
+    jump    t,(r7)
+    addqt   #6,r30
+    ;; Décor : une série d'objets par bande
+    movei   #gol_front,r0
+    btst    #3,r24
+    jump    eq,(r0)
+    nop
+    movei   #snap_nbands,r0
+    load    (r0),r20
+    movei   #snap_bands-BAND_SIZE,r21
+    movei   #snap_regs+SR_MIRROR,r0
+    loadb   (r0),r22
+    movei   #gol_band,r29
+;; Bande r21 : lignes [B_LINE0, B_LINE1) de l'écran, origine (B_X, B_Y) dans
+;; l'espace logique 512x480 des 4 nametables ; découpée en morceaux qui
+;; appartiennent chacun à une nametable physique du plan B_PLANE
+gol_band:
+    movei   #BAND_SIZE,r0
+    add     r0,r21
+    movei   #gol_front,r0
+    subq    #1,r20
+    jump    mi,(r0)                    ; plus de bande
+    nop
+    move    r21,r14
+    load    (r14),r12
+    move    r12,r11
+    shrq    #16,r11                    ; r11 = ligne de l'écran
+    shlq    #16,r12
+    shrq    #16,r12
+    sub     r11,r12                    ; r12 = lignes restantes
+    jump    mi,(r29)
+    nop
+    jump    eq,(r29)
+    nop
+    ;; banques du décor toutes vides ($43, tuiles transparentes) : rien à afficher
+    load    (r14+2),r0                 ; B_CTRL (octet haut) .. B_PLANE (mot bas)
+    move    r21,r6
+    addq    #B_CHR,r6
+    btst    #28,r0                     ; table du fond : banques 0-3 ou 4-7
+    jr      eq,gol_bt
+    nop
+    addq    #16,r6
+gol_bt:
+    movei   #chr_rom+(CHR_EMPTY*1024),r1
+    moveq   #4,r3
+gol_be:
+    load    (r6),r7
+    addq    #4,r6
+    cmp     r1,r7
+    jr      ne,gol_draw
+    subq    #1,r3                      ; (délai)
+    jr      ne,gol_be
+    nop
+    jump    t,(r29)
+    nop
+gol_draw:
+    shlq    #16,r0
+    shrq    #16,r0
+    movei   #(PLANE_BYTES>>4),r13
+    mult    r0,r13
+    shlq    #4,r13
+    movei   #bg_planes,r1
+    add     r1,r13                     ; r13 = plan de la bande
+    load    (r14+1),r6                 ; B_X, B_Y
+    move    r6,r7
+    shlq    #16,r6
+    shrq    #16,r6                     ; r6 = Y logique
+    shrq    #16,r7                     ; r7 = X logique
+    movei   #480,r1
+gol_ym:
+    cmp     r1,r6
+    jr      mi,gol_yok
+    nop
+    jr      t,gol_ym
+    sub     r1,r6
+gol_yok:
+    ;; r8 / r14 = images des nametables de gauche / de droite selon le miroir :
+    ;; 0 vertical, 1 horizontal (par morceau, plus bas), 2 / 3 écran unique
+    move    r13,r8
+    move    r13,r14
+    movei   #NT_BYTES,r1
+    cmpq    #0,r22
+    jr      ne,gol_m1
+    nop
+    btst    #8,r7
+    jr      ne,gol_ml
+    nop
+    jr      t,gol_mok
+    add     r1,r14
+gol_m1:
+    cmpq    #3,r22
+    jr      ne,gol_mok
+    nop
+    add     r1,r14
+gol_ml:
+    add     r1,r8
+gol_mok:
+    shlq    #24,r7
+    shrq    #24,r7
+gol_piece:
+    ;; morceau vertical : jusqu'à la prochaine frontière de nametable (240/480)
+    movei   #240,r10
+    move    r10,r26                    ; r26 = Y du morceau suivant
+    cmp     r10,r6
+    jr      mi,gol_r0
+    nop
+    sub     r10,r6
+    moveq   #0,r26
+gol_r0:
+    cmpq    #1,r22
+    jr      ne,gol_mh
+    nop
+    move    r13,r8                     ; miroir horizontal : selon la rangée
+    cmpq    #0,r26
+    jr      ne,gol_m0
+    nop
+    movei   #NT_BYTES,r0
+    add     r0,r8
+gol_m0:
+    move    r8,r14
+gol_mh:
+    sub     r6,r10
+    cmp     r12,r10
+    jr      mi,gol_h
+    nop
+    move    r12,r10                    ; r10 = hauteur du morceau
+gol_h:
+    shlq    #8,r6
+    ;; morceau gauche : colonnes x..255. L'OP ne commence qu'à une paire de pixels
+    ;; (bit 0 de FIRSTPIX ignoré sans mise à l'échelle) : X impair -> un pixel
+    ;; de plus, dans la marge à gauche
+    move    r8,r0
+    add     r6,r0
+    move    r7,r5
+    shrq    #3,r5
+    moveq   #0,r4
+    addq    #32,r4
+    sub     r5,r4                      ; phrases
+    shlq    #3,r5
+    add     r5,r0
+    move    r11,r1
+    move    r10,r2
+    moveq   #1,r3
+    and     r7,r3
+    neg     r3                         ; x = -1 ou 0
+    moveq   #6,r5
+    and     r7,r5                      ; premier pixel
+    move    pc,r31
+    jump    t,(r27)
+    addqt   #6,r31
+    ;; morceau droit : colonnes 0..x-1 de la nametable voisine
+    movei   #gol_noright,r0
+    cmpq    #0,r7
+    jump    eq,(r0)
+    nop
+    move    r14,r0
+    add     r6,r0
+    move    r11,r1
+    move    r10,r2
+    movei   #256,r3
+    sub     r7,r3
+    move    r7,r4
+    addq    #7,r4
+    shrq    #3,r4
+    moveq   #0,r5
+    move    pc,r31
+    jump    t,(r27)
+    addqt   #6,r31
+gol_noright:
+    add     r10,r11
+    move    r26,r6
+    movei   #gol_piece,r0
+    sub     r10,r12
+    jump    ne,(r0)
+    nop
+    jump    t,(r29)
+    nop
+gol_front:
+    movei   #gs_logf,r0
+    movei   #snap_front,r1
+    movei   #gol_layer,r7
+    move    pc,r30
+    jump    t,(r7)
+    addqt   #6,r30
+    ;; Objets fixes : il n'y manque que LINK ; STOP en dernier
+    movei   #ol_tail,r14
+    movei   #gol_tail,r6
+    movei   #gol_stop,r7
+gol_tail:
+    load    (r14),r0
+    load    (r14+1),r1
+    cmpq    #4,r1
+    jump    eq,(r7)
+    nop
+    load    (r14+2),r2
+    load    (r14+3),r3
+    addq    #16,r14
+    addq    #2,r16
+    move    r16,r4
+    shrq    #8,r4
+    or      r4,r0
+    move    r16,r4
+    shlq    #24,r4
+    or      r4,r1
+    store   r0,(r15)
+    store   r1,(r15+1)
+    or      r2,r2                      ; (bogue du scoreboard, store indexé)
+    store   r2,(r15+2)
+    or      r3,r3
+    store   r3,(r15+3)
+    jump    t,(r6)
+    addqt   #16,r15
+gol_stop:
+    or      r0,r0
+    store   r0,(r15)
+    store   r1,(r15+1)
+    sub     r25,r15
+    subq    #16,r15
+    shrq    #4,r15
+    movei   #ol_wcount,r0
+    store   r15,(r0)                   ; nombre d'objets bitmap
+    .if ^^defined JAGDEBUG
+    movei   #gpu_dbg,r1
+    moveq   #4,r0
+    store   r0,(r1)
+    .endif
+    ;; dernière copie de tuile au blitter finie avant de rendre la main
+    movei   #B_CMD,r1
+gpu_end_bwait:
+    load    (r1),r0
+    btst    #0,r0
+    jr      eq,gpu_end_bwait
+    nop
+    .if ^^defined PERFHUD
+    movei   #VC,r1                     ; fin du rendu (demi-ligne) pour le HUD
+    loadw   (r1),r0
+    movei   #gpu_end_vc,r1
+    store   r0,(r1)
+    .endif
+    moveq   #0,r0
+    movei   #gpu_busy,r20
+    store   r0,(r20)
+    movei   #gpu_wait,r0
+    jump    t,(r0)
     nop
 
-;; Étendue verticale d'un calque d'après sa liste de rectangles : r0 = gs_logf /
-;; gs_logb, r1 = résultat (première ligne << 16 | ligne de fin, 0 si vide) ;
-;; retour par r26
-gpu_spr_ext:
+;; Calque de sprites (r1) limité aux lignes occupées d'après sa liste de
+;; rectangles (r0 = gs_logf / gs_logb) : l'OP, prioritaire sur le 68000, ne lit
+;; pas de lignes vides. Calque vide ou masqué ($2001 bit 4) : pas d'objet.
+;; Retour par r30.
+gol_layer:
+    btst    #4,r24
+    jump    eq,(r30)
+    nop
     load    (r0),r2                    ; fin de la liste (prochaine entrée)
     addq    #4,r0
     load    (r0),r3                    ; &spr_end[calque]
@@ -1257,7 +1443,6 @@ gpu_spr_ext:
     add     r4,r3                      ; début de la liste
     movei   #240,r5                    ; première ligne
     moveq   #0,r6                      ; ligne de fin
-    movei   #$FF,r10
     movei   #gse_loop,r11
     movei   #gse_done,r12
 gse_loop:
@@ -1267,8 +1452,8 @@ gse_loop:
     load    (r3),r7                    ; bit 31 = 8x16, bits 16-23 = ligne
     addqt   #4,r3
     move    r7,r8
-    shrq    #16,r8
-    and     r10,r8                     ; ligne
+    shlq    #8,r8
+    shrq    #24,r8                     ; ligne
     moveq   #8,r9
     btst    #31,r7
     jr      eq,gse_h8
@@ -1286,47 +1471,77 @@ gse_m1:
     jump    t,(r11)
     move    r9,r6                      ; (délai)
 gse_done:
-    moveq   #0,r7
-    cmp     r6,r5                      ; première - fin : >= 0 -> vide
-    jr      pl,gse_st
-    nop
     movei   #240,r8
     cmp     r8,r6
     jr      mi,gse_ok
     nop
     move    r8,r6
 gse_ok:
-    move    r5,r7
-    shlq    #16,r7
-    or      r6,r7
-gse_st:
-    store   r7,(r1)
-    jump    t,(r26)
+    move    r6,r2
+    sub     r5,r2                      ; hauteur
+    jump    mi,(r30)
     nop
+    jump    eq,(r30)
+    nop
+    load    (r1),r0
+    move    r5,r1
+    shlq    #8,r5
+    add     r5,r0
+    moveq   #0,r3
+    moveq   #0,r4
+    addq    #32,r4
+    moveq   #0,r5
+    move    r30,r31                    ; (suite : gol_obj, retour à l'appelant)
+
+;; Objet bitmap 8 bpp : r0 = données, r1 / r2 = ligne et hauteur, r3 = x dans
+;; l'image NES, r4 = largeur en phrases, r5 = premier pixel (pair).
+;; Détruit r0-r5, r9 ; retour par r31.
+gol_obj:
+    ;; Phrase 1 : DATA(43-63) LINK(24-42) HEIGHT(14-23) YPOS(3-13) TYPE=0
+    addq    #2,r16
+    shlq    #8,r0
+    move    r16,r9
+    shrq    #8,r9
+    or      r9,r0
+    store   r0,(r15)
+    move    r16,r9
+    shlq    #24,r9
+    shlq    #14,r2
+    or      r2,r9
+    shlq    #1,r1                      ; demi-lignes
+    add     r17,r1
+    shlq    #3,r1
+    or      r1,r9
+    store   r9,(r15+1)
+    ;; Phrase 2 : FIRSTPIX(49-54) RELEASE(48) TRANS(47) INDEX(38-44) IWIDTH(28-37)
+    ;; DWIDTH(18-27) PITCH(15-17) DEPTH(12-14) XPOS(0-11). RELEASE : le bus est
+    ;; rendu entre les lectures de l'OP
+    shlq    #20,r5                     ; (pixels 8 bits : x8)
+    bset    #16,r5
+    bset    #15,r5
+    move    r4,r9
+    shrq    #4,r9
+    or      r9,r5
+    store   r5,(r15+2)
+    shlq    #28,r4
+    or      r19,r4
+    add     r18,r3
+    and     r23,r3
+    or      r3,r4
+    store   r4,(r15+3)
+    jump    t,(r31)
+    addqt   #16,r15                    ; (délai)
 
 ;; Effacement des rectangles notés lors du dernier dessin dans le calque r1 ;
 ;; r29 = gs_logf / gs_logb (prépare la liste de ce calque pour le dessin).
 ;; Retour par r26.
 gpu_clear_rects:
-    moveq   #0,r2                      ; index du calque
-    movei   #spr_front1,r0
-    cmp     r0,r1
-    jr      ne,gcr_i1
-    nop
-    moveq   #1,r2
-gcr_i1:
-    movei   #spr_behind0,r0
-    cmp     r0,r1
-    jr      ne,gcr_i2
-    nop
-    moveq   #2,r2
-gcr_i2:
-    movei   #spr_behind1,r0
-    cmp     r0,r1
-    jr      ne,gcr_i3
-    nop
-    moveq   #3,r2
-gcr_i3:
+    ;; index du calque : tampons de NT_BYTES (61440) octets à la suite ; + 16384
+    ;; pour que >> 16 suffise
+    move    r1,r2
+    movei   #spr_front0-16384,r0
+    sub     r0,r2
+    shrq    #16,r2
     move    r2,r3
     shlq    #8,r3
     movei   #spr_lists,r0
@@ -1435,8 +1650,6 @@ gs_logf:    dc.l    0                  ; prochaine entrée de la liste du calque
 gs_endf:    dc.l    0                  ; emplacement de fin de cette liste (spr_end)
 gs_logb:    dc.l    0
 gs_endb:    dc.l    0
-gs_extf:    dc.l    0                  ; lignes occupées du calque devant (lu par le 68000)
-gs_extb:    dc.l    0                  ; et du calque derrière : début << 16 | fin, 0 = vide
 spr_end:    dc.l    spr_lists,spr_lists+256,spr_lists+512,spr_lists+768
 ;; Rendu du décor : par palette p (128 octets), quartet b3..b0 d'un plan
 ;; -> 4 pixels (b3 = pixel de gauche = octet fort) : plan 0 = 1 | p*4,
@@ -1466,17 +1679,7 @@ gpu_smask:
 gpu_revnib:
     dc.l    $0,$8,$4,$C,$2,$A,$6,$E,$1,$9,$5,$D,$3,$B,$7,$F
 ;; Variables du rendu du décor
-gb_left:    dc.l    0                  ; bandes restantes
-gb_band:    dc.l    0                  ; bande courante
-gb_plane:   dc.l    0                  ; plan de la bande
-gb_cache:   dc.l    0                  ; cache du plan
-gb_row:     dc.l    0                  ; rangée logique courante (0-59)
-gb_rows:    dc.l    0                  ; rangées restantes
-gb_lx:      dc.l    0                  ; colonne logique de départ
-gb_twocol:  dc.l    0                  ; dernière colonne visible (0-63 ; >= 32 : 2 nametables)
-gb_c0:      dc.l    0                  ; première colonne visible
-gb_ny:      dc.l    0                  ; rangée dans la nametable (0-29)
-gb_ly:      dc.l    0                  ; rangée logique (0/1)
+gb_vars:    dcb.l   11,0               ; (r14+GB_x)
 gb_rs:      dc.l    0                  ; (rangée & 2) << 1 : décalage des attributs
 ;; Partagé avec le 68000 (accès en move.l seulement) : 1 = rendu demandé /
 ;; en cours, remis à 0 par le GPU (lu en RAM locale par gpu_wait)

@@ -76,7 +76,7 @@ class JagMCP:
 
 
 def counters(j, s):
-    names = ('stat_nmi', 'stat_drawn', 'stat_lag', 'stat_gpubusy', 'stat_ldrop')
+    names = ('stat_nmi', 'stat_drawn', 'stat_lag', 'stat_gpubusy')
     c = {n: j.u32(s[n]) for n in names}
     c['vbl'] = j.u32(s['rt_vars'] + s['rt_frame'])
     return c
@@ -119,7 +119,7 @@ def main():
     j = JagMCP(os.path.join(OUT, 'CrisisForce.j64'))
     done = 0
     prev = None
-    print(' images |  VBL  jeu  aff. retard  B    L  | /s : jeu  affichées')
+    print(' images |  VBL  jeu  aff. retard  B   | /s : jeu  affichées')
     while done < frames:
         j.call('emu.run_frames', count=chunk)
         done += chunk
@@ -128,7 +128,7 @@ def main():
             d = {k: c[k] - prev[k] for k in c}
             v = max(1, d['vbl'])
             print(f'{done:6d}  | {d["vbl"]:4d} {d["stat_nmi"]:4d} {d["stat_drawn"]:4d} {d["stat_lag"]:5d} '
-                  f'{d["stat_gpubusy"]:4d} {d["stat_ldrop"]:4d} | {60 * d["stat_nmi"] / v:6.1f} {60 * d["stat_drawn"] / v:6.1f}')
+                  f'{d["stat_gpubusy"]:4d} | {60 * d["stat_nmi"] / v:6.1f} {60 * d["stat_drawn"] / v:6.1f}')
         prev = c
     if 'shot' in opt:
         j.call('video.screenshot', path=os.path.abspath(opt['shot']))

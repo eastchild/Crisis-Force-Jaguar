@@ -960,13 +960,6 @@ hle_chr_all:
     bsr     rt_cli                     ; (cf. hle_nmi_cli)
     st      d1
     moveq   #0,d2
-    .if ^^defined RT_JAGUAR
-    ;; Dernières écritures PPU du NMI : la liste d'objets de l'image que le GPU
-    ;; rend se prépare ici. Plus tôt, elle retardait les banques CHR au-delà de la
-    ;; première IRQ de l'image (portraits de l'introduction : lettres à la place
-    ;; des visages) ; après le NMI, elle manquait à la VBL suivante (niveau 2).
-    bsr     PrebuildOL
-    .endif
     move.b  ZP+$36(a5),d3
     lsr.b   #4,d3
     addq.w  #2,a2

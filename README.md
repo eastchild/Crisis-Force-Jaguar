@@ -47,7 +47,7 @@ started and played automatically for 40 seconds in the tests), the first boss pl
 The two-player mode has not been tested with two controllers yet. Automated runs of every
 stage show no error: 60 frames per second on an NTSC machine, 50 on a PAL machine (like a PAL
 NES, the game itself then runs slower). In busy scenes on NTSC the game still slows down more
-than the original cartridge: 0 to 13 % of the game frames are lost depending on the stage
+than the original cartridge: 0 to 10 % of the game frames are lost depending on the stage
 (stage 3 is the worst); the music keeps its tempo. Testing is mostly done in jagrun
 (jaguar-tools), JagMCP and MAME (headless, scripted), Virtual Jaguar and BigPEmu; the port has not been
 tried on a real console yet.
@@ -80,7 +80,7 @@ python build.py --autotest --stage N   # test build: automatic play from stage N
 
 `output/CrisisForce.j64` is a 4 MB cartridge image (BigPEmu, MAME, flash cartridges,
 SkunkBoard); `output/CrisisForce.abs` runs in Virtual Jaguar. The test tools in `tools/`
-(`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `risc_cycles.py`, `dsp_test.py`) also need
+(`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `ol_test.py`, `risc_cycles.py`, `dsp_test.py`) also need
 `unicorn`, `Pillow` and `capstone`. `tools/jagmcp_run.py` measures the real speed (game
 frames, drawn frames, dropped frames, 68000 and GPU profiles) in
 JagMCP, a cycle-faithful emulator built from the MiSTer core (set
@@ -148,7 +148,7 @@ joué automatiquement pendant 40 secondes dans les tests), le premier boss joué
 mode deux joueurs n'a pas encore été testé avec deux manettes. Les parties automatiques de
 chaque niveau ne montrent aucune erreur : 60 images par seconde sur une machine NTSC, 50 sur
 une machine PAL (comme sur une NES PAL, le jeu lui-même va alors moins vite). Dans les scènes
-chargées en NTSC, le jeu ralentit encore plus que la cartouche d'origine : 0 à 13 % des images
+chargées en NTSC, le jeu ralentit encore plus que la cartouche d'origine : 0 à 10 % des images
 de jeu sont perdues selon le niveau (le niveau 3 est le pire) ; la musique garde son tempo.
 Les tests se font surtout avec jagrun (jaguar-tools), JagMCP et MAME (sans affichage, par
 scripts), Virtual Jaguar et BigPEmu ; le portage n'a pas encore été essayé sur une vraie console.
@@ -182,7 +182,7 @@ python build.py --autotest --stage N   # version de test : partie automatique à
 
 `output/CrisisForce.j64` est une image de cartouche de 4 Mo (BigPEmu, MAME, cartouches flash,
 SkunkBoard) ; `output/CrisisForce.abs` se lance dans Virtual Jaguar. Les outils de test de
-`tools/` (`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `risc_cycles.py`, `dsp_test.py`)
+`tools/` (`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `ol_test.py`, `risc_cycles.py`, `dsp_test.py`)
 demandent en plus `unicorn`, `Pillow` et `capstone`. `tools/jagmcp_run.py` mesure la vitesse
 réelle (images de jeu, images affichées, images sautées, profils du 68000 et du GPU) dans
 JagMCP, un émulateur fidèle au cycle près tiré du cœur MiSTer (variables `JAGMCP` et

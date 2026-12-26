@@ -44,7 +44,7 @@ def run_stage(stage, frames, snaps):
         return False
     s = symbols()
     peeks = {'err': (s['rt_vars'] + 58, 2), 'exc': (s['exc_vec'], 2), 'vbl': (s['rt_vars'] + s['rt_frame'], 4)}
-    peeks.update((n, (s['stat_' + n], 4)) for n in ('nmi', 'drawn', 'lag', 'gpubusy', 'ldrop'))
+    peeks.update((n, (s['stat_' + n], 4)) for n in ('nmi', 'drawn', 'lag', 'gpubusy'))
     runs = {}
     for tv in ('ntsc', 'pal'):
         cmd = [JAGRUN, os.path.join(OUT, 'CrisisForce.j64'), '--frames', str(frames), '--dirty-start', SEED, '--audit',

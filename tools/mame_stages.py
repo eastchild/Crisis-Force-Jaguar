@@ -40,10 +40,10 @@ emu.register_frame_done(function()
   if f >= 900 and f % 120 == 0 then manager.machine.video:snapshot() end
   if f == n then
     local out = io.open(os.getenv("CF_OUT"), "w")
-    out:write(string.format("err=%d exc=%d nmi=%d drawn=%d lag=%d gpubusy=%d ldrop=%d vbl=%d\n",
+    out:write(string.format("err=%d exc=%d nmi=%d drawn=%d lag=%d gpubusy=%d vbl=%d\n",
       mem:read_u16(S.rt_vars + 58), mem:read_u16(S.exc_vec), mem:read_u32(S.stat_nmi),
       mem:read_u32(S.stat_drawn), mem:read_u32(S.stat_lag), mem:read_u32(S.stat_gpubusy),
-      mem:read_u32(S.stat_ldrop), mem:read_u32(S.rt_vars + S.rt_frame)))
+      mem:read_u32(S.rt_vars + S.rt_frame)))
     out:close()
     manager.machine:exit()
   end
@@ -64,7 +64,7 @@ def run_stage(stage, frames, tmp, keep=None):
     if r.returncode != 0:
         return f'niveau {stage} : build échoué', False
     s = symbols()
-    need = ('rt_vars', 'rt_frame', 'exc_vec', 'stat_nmi', 'stat_drawn', 'stat_lag', 'stat_gpubusy', 'stat_ldrop')
+    need = ('rt_vars', 'rt_frame', 'exc_vec', 'stat_nmi', 'stat_drawn', 'stat_lag', 'stat_gpubusy')
     lua = os.path.join(tmp, 'probe.lua')
     open(lua, 'w').write(LUA)
     out = os.path.join(tmp, f'stage{stage}.txt')

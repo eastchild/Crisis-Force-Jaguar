@@ -698,11 +698,33 @@ Images de jeu sur 600 champs (jagrun NTSC, pilote automatique, champs 600 à 120
 
 **Vérifications :** `recomp_test` à 0 échec (niveaux 1 à 7, `--2p`, `--options`, `--interp`) ; `sound_test` à 0 écart ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège ; 3600 champs par niveau et une partie à deux joueurs lancée du menu sans erreur ; captures de champs consécutifs en scène chargée (décor et HUD stables) ; JagMCP (PAL) : niveau 5, aucune image de jeu perdue une fois la partie lancée (600 champs, avant les scènes les plus chargées) ; niveau 3, 32 perdues sur 900 champs en scène chargée (3,6 %), aucune image sautée par le GPU.
 
+## Vingt-sixième retour : liste d'objets écrite par le GPU
+
+**But :** le 68000 passait 6 à 7 % d'un champ (niveaux 3 et 7) à construire la liste d'objets. Le GPU, libre plus de la moitié du temps, l'écrit maintenant à la fin de chaque rendu (`gpu_ol`, `gpu.s`). Le 68000 ne fait plus que la recopier à la VBL (`RefreshOL`).
+
+Images de jeu sur 600 champs (jagrun NTSC, mêmes scènes que ci-dessus) :
+
+| Niveau | Avant | Après |
+|---|---|---|
+| 1 | 600 | 600 |
+| 2 | 565 | 582 |
+| 3 | 522 | 542 |
+| 4 | 586 | 592 |
+| 5 | 570 | 580 |
+| 6 | 572 | 578 |
+| 7 | 585 | 595 |
+
+- **Une liste toujours prête :** elle est écrite avant que `gpu_busy` revienne à 0. Le cas « liste pas prête » (image sautée) n'existe plus : `PrebuildOL`, `stat_ldrop` et le compteur `L` de `--perfhud` sont supprimés.
+- **Objets fixes** (cache du bord droit, grille `--diagol`, HUD de mesure) : préparés une fois par `InitObjectLists` dans `ol_tail`, le GPU n'y ajoute que le lien. Un calque de sprites vide n'a plus d'objet du tout.
+- **Place en RAM GPU :** il restait 272 octets, le code en demande environ 600. Gagnés sans ralentir le rendu : variables du décor en adressage indexé (`gb_vars`), étapes enchaînées sans appel, marqueurs `gpu_dbg` seulement avec `--jagdebug`, copie d'une tuile qui vient d'être convertie faite au blitter comme les autres. Le rendu complet prend 4 % d'instructions en moins, liste comprise.
+
+**Vérifications :** nouveau test `tools/ol_test.py` (bandes, miroirs et sprites au hasard, image affichée comparée au calcul direct) ; ancienne routine 68000 contre `gpu_ol` : 600 listes au hasard identiques ; ancien `gpu.s` contre nouveau : pixels identiques sur 36 images au hasard et 100 images en jeu ; `recomp_test` (niveaux 1 à 7, `--2p`) à 0 échec ; `sound_test` à 0 écart ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège ; 1800 champs par niveau et une partie à deux joueurs sans erreur ; introduction identique à la version précédente aux mêmes instants ; JagMCP (PAL), niveau 3 : 11 images de jeu perdues sur 900 champs, aucune image sautée par le GPU.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
 2. **Matériel réel** (cartouche flash ou Skunkboard).
 3. **Mode 2 joueurs** avec deux manettes.
-4. **Retard restant en NTSC** (0 à 13 % des images de jeu dans les scènes chargées, niveau 3 au pire) ; pistes : construire la liste d'objets sur le GPU (≈ 7 % d'un champ, le GPU est libre plus de la moitié du temps), `hle_sprites`, copie de l'OAM.
+4. **Retard restant en NTSC** (0 à 10 % des images de jeu dans les scènes chargées, niveau 3 au pire) ; pistes : `hle_sprites`, `hle_vflush`, copie de l'OAM.
 
 *Document mis à jour : 2026-12-26*

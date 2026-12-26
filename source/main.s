@@ -18,7 +18,7 @@
     .include "JAGUAR.INC"
     .include "nes_jag.inc"
 
-PERF_W          equ 192                  ; largeur du HUD perfhud (pixels, 24 caractères)
+PERF_W          equ 160                  ; largeur du HUD perfhud (pixels, 20 caractères)
 BOOT_STOP       equ $3FF8                ; objet STOP du démarrage (boot.s, Start)
 RT_JAGUAR       equ 1                  ; nes_runtime.s : jag_irq_changed (PIT), jag_halt (erreur)
 
@@ -113,11 +113,11 @@ Start:
     dbra    d2,.ldg_x
     dbra    d1,.ldg_y
     .endif
-    move.l  #ObjectListM0,ol_wbuf
-    move.l  #ObjectListM0,ol_master
-    bsr     BuildObjectList
-    move.w  ol_wcount,ol_count
-    st      ol_full
+    bsr     InitObjectLists
+    .if ^^defined NODRAW
+    move.l  #ObjectListM1,ol_wbuf      ; liste écrite par le GPU à son départ (gpu.s),
+    move.l  #1,snap_pending            ; affichée à la première VBL
+    .endif
     bsr     RefreshOL
     move.l  #0,ObjectList+OL_STOP      ; STOP de garde (RefreshOL ne le recopie pas)
     move.l  #4,ObjectList+OL_STOP+4
@@ -428,9 +428,6 @@ RunNmi:
     addq.w  #1,perf_nmi                ; image de jeu terminée
     .endif
 .labr:
-    ;; liste d'objets de l'image que le GPU rend : normalement déjà faite au
-    ;; début du NMI, après ses écritures PPU (hle_chr_all)
-    bsr     PrebuildOL
     move.w  (sp)+,d7
     move.b  (sp)+,jag_in_irq
     rts
@@ -486,40 +483,22 @@ jag_vbl:
     move.w  d0,BG
     .endif
     ;; GPU occupé : l'image en cours de rendu reste à faire, celle-ci est
-    ;; sautée (ses bandes sont oubliées) ; de même si sa liste d'objets est
-    ;; en cours de préparation (PrebuildOL interrompu par la VBL)
+    ;; sautée (ses bandes sont oubliées)
     sf      vbl_swapped
     sf      vbl_take
     move.l  gpu_busy,d1                ; RAM GPU : move.l seulement
-    bne.s   .ldropb
-    tst.b   ol_building
-    bne.s   .ldropl
-    st      vbl_take
-    ;; Image rendue par le GPU disponible : on l'affiche, avec sa liste
-    ;; d'objets préparée pendant le NMI (PrebuildOL). Pas prête : elle attend la
-    ;; VBL suivante (HUD L). La construire ici retardait
-    ;; RefreshOL d'environ 37 lignes : le haut de l'image était affiché avec
-    ;; la liste de l'image précédente (déjà parcourue par l'OP), sans ses
-    ;; sprites alors que le décor restait visible.
-    tst.l   snap_pending
-    beq.s   .lafter
-    tst.b   ol_next_ready
-    bne.s   .lready
-    sf      vbl_take
-    bra.s   .ldropl
-.ldropb:
+    beq.s   .lgpuok
     .if ^^defined PERFHUD
     addq.w  #1,perf_bdrop              ; image sautée : GPU pas fini (HUD B)
     .endif
-    bra.s   .ldrop
-.ldropl:
-    addq.l  #1,stat_ldrop              ; image sautée : liste pas prête
-    .if ^^defined PERFHUD
-    addq.w  #1,perf_ldrop              ; (HUD L)
-    .endif
-    bra.s   .ldrop
-.lready:
-    sf      ol_next_ready
+    clr.l   rlog_count
+    bra.s   .lafter
+.lgpuok:
+    st      vbl_take
+    ;; Image rendue par le GPU disponible : on l'affiche, avec la liste
+    ;; d'objets qu'il a écrite à la fin du rendu (gpu_ol)
+    tst.l   snap_pending
+    beq.s   .lafter
     clr.l   snap_pending
     st      vbl_swapped
     addq.l  #1,stat_drawn              ; images affichées (mesures : JagMCP, MAME)
@@ -527,12 +506,10 @@ jag_vbl:
     addq.w  #1,perf_drawn              ; image affichée
     .endif
     move.l  ol_wbuf,ol_master
-    move.w  ol_wcount,ol_count
+    move.w  ol_wcount+2,ol_count
     st      ol_full
-    bsr     TrimSpriteLayers
-    bra.s   .lafter
-.ldrop:
-    clr.l   rlog_count
+    move.l  snap_front,disp_front
+    move.l  snap_behind,disp_behind
 .lafter:
     ;; Liste affichée : recopiée à chaque image (l'OP modifie les objets
     ;; bitmap qu'il parcourt) ; courte, prête avant le haut de l'image
@@ -616,8 +593,8 @@ JagDebugColor:
 ;; real console »), mis à jour chaque seconde (60 / 50 VBL) :
 ;;   J = images de jeu (NMI terminés), A = images affichées (rendues par le
 ;;   GPU), R = % du temps où le 68000 attend (stop de hle_idle), G = % du
-;;   temps où le GPU dessine, B / L = images sautées faute de rendu GPU fini /
-;;   de liste d'objets prête. Temps mesurés en demi-lignes (VC).
+;;   temps où le GPU dessine, B = images sautées faute de rendu GPU fini.
+;;   Temps mesurés en demi-lignes (VC).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     .if ^^defined PERFHUD
 ;; d0.w = VC de départ -> d0.l = demi-lignes écoulées depuis (moins d'une image)
@@ -664,7 +641,7 @@ PerfVbl:
 .lr:
     rts
 
-;; Texte « Jnn Ann Rnn Gnn » -> perf_bmp (16 caractères de 8 x 8, 8 bpp :
+;; Texte « Jnn Ann Rnn Gnn Bnn » -> perf_bmp (20 caractères de 8 x 8, 8 bpp :
 ;; CLUT 253 texte, 252 fond), puis remise à zéro des compteurs
 PerfShow:
     move.w  frame_hl,d2
@@ -692,12 +669,7 @@ PerfShow:
     move.w  perf_bdrop,d0
     bsr     .ldig2
     move.b  #15,(a0)+
-    move.b  #17,(a0)+                  ; L
-    move.w  perf_ldrop,d0
-    bsr     .ldig2
-    move.b  #15,(a0)+
     clr.w   perf_bdrop
-    clr.w   perf_ldrop
     clr.w   perf_vbls
     clr.w   perf_nmi
     clr.w   perf_drawn
@@ -756,44 +728,6 @@ PerfShow:
     move.b  d0,(a0)+
     rts
     .endif
-
-;; Liste d'objets de l'image en attente d'affichage (instantané rendu ou en
-;; cours de rendu par le GPU), préparée après le NMI pour que la VBL reste
-;; courte : le NMI commence plus tôt et la liste est prête avant le haut de
-;; l'image. Appelé avec les interruptions permises (une VBL peut survenir :
-;; ol_building).
-PrebuildOL:
-    tst.l   snap_pending
-    beq.s   .lr
-    tst.b   ol_next_ready
-    bne.s   .lr
-    tst.b   ol_building
-    bne.s   .lr
-    ;; tous les registres conservés : jag_int enchaîne avec rt_irq, qui a
-    ;; besoin du contexte 6502 interrompu (a2, a4, a5, d0-d2) et de d7
-    movem.l d0-d7/a0-a6,-(sp)
-    bsr.s   PrepareNextOL
-    movem.l (sp)+,d0-d7/a0-a6
-.lr:
-    rts
-
-;; Liste d'objets de l'instantané dans le tampon maître libre (ol_wbuf).
-;; snap_regs / snap_bands sont lus sur place : l'instantané suivant n'est pris
-;; qu'après l'échange (jag_vbl), jamais pendant cette construction.
-PrepareNextOL:
-    st      ol_building
-    move.l  snap_front,disp_front
-    move.l  snap_behind,disp_behind
-    move.l  #ObjectListM0,d0
-    cmp.l   ol_master,d0
-    bne.s   .lm
-    move.l  #ObjectListM1,d0
-.lm:
-    move.l  d0,ol_wbuf
-    bsr     BuildObjectList
-    st      ol_next_ready
-    sf      ol_building
-    rts
 
 ;; Liste maîtresse affichée -> ObjectList (lue par l'OP)
 ;; Liste neuve (ol_full) : copie complète ; sinon seulement la 1re phrase
@@ -1070,6 +1004,13 @@ TakeSnapshot:
     move.l  #spr_behind1,d0
 .lb_:
     move.l  d0,snap_behind
+    ;; et la liste maîtresse que le GPU écrira (gpu_ol)
+    move.l  #ObjectListM0,d0
+    cmp.l   ol_master,d0
+    bne.s   .lm_
+    move.l  #ObjectListM1,d0
+.lm_:
+    move.l  d0,ol_wbuf
     rts
 
 ;; Plan de rendu de la bande a1 (indice d4 dans snap_bands) : celui d'une
@@ -1362,18 +1303,13 @@ LoadClut:
     rts
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Liste d'objets : sprites derrière, décor (jusqu'à 4 morceaux selon le
-;; défilement), sprites devant. Reconstruite à chaque VBL.
+;; Listes d'objets : ce qui ne change jamais. Le reste est écrit par le GPU à
+;; la fin de chaque rendu (gpu_ol).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-BuildObjectList:
-    movea.l ol_wbuf,a0                 ; tampon maître ; liens vers ObjectList
-    move.l  #ObjectList,d0
-    sub.l   a0,d0
-    move.l  d0,ol_bias
-    ;; Deux branches de tête : toujours les mêmes, écrites une fois par tampon
-    tst.l   4(a0)
-    bne.s   .lhead
+CHR_EMPTY       equ $43                ; banque CHR vide (le jeu s'en sert pour masquer)
+
+InitObjectLists:
     ;; Cache noir : au-dessus et au-dessous de l'image (24 lignes de chaque côté
     ;; en PAL), les branches y mènent, puis STOP ; sinon ces lignes prennent la
     ;; couleur de fond de la NES (BG). YPOS 0, HEIGHT 1023 (remise à chaque VBL),
@@ -1394,384 +1330,81 @@ BuildObjectList:
     move.l  d0,strip_low
     move.l  #(1<<16)|($7E<<6),(a1)+    ; RELEASE, INDEX
     move.l  #(5<<28)|(1<<15),(a1)      ; 5 phrases, DWIDTH = 0
-    ;; +0 : si VC dépasse la fin de l'image -> cache (évite aussi que l'OP ne
-    ;; réaffiche le haut des bitmaps après la reconstruction)
-    lea     strip_obj,a1
-    move.w  a_ypos,d0
-    add.w   #(NES_HEIGHT*2)-1,d0
-    moveq   #2,d1
-    bsr     WriteBranch
-    ;; +8 : si VC est avant le haut de l'image -> cache (l'OP ne parcourt pas
-    ;; la liste au-dessus de l'image), sinon objet suivant (+16)
-    lea     strip_obj,a1
-    move.w  a_ypos,d0
-    moveq   #1,d1
-    bsr     WriteBranch
-.lhead:
-    movea.l ol_wbuf,a0
-    lea     16(a0),a0
-    ;; Sprites derrière le décor (lignes occupées : TrimSpriteLayers)
-    clr.l   ol_wsprb
-    clr.l   ol_wsprf
-    btst    #4,snap_regs+SR_MASK
-    beq.s   .lnob
-    move.l  disp_behind,d0
-    beq.s   .lnob
-    move.l  a0,ol_wsprb                ; objet écrit à l'échange (TrimSpriteLayers)
-    lea     16(a0),a0
-.lnob:
-    ;; Décor : une série d'objets par bande
-    btst    #3,snap_regs+SR_MASK
-    beq.s   .lnobg
-    move.l  snap_nbands,d6
-    beq.s   .lnobg
-    lea     snap_bands,a3
-.lband:
-    bsr     BuildBandObjects
-    lea     BAND_SIZE(a3),a3
-    subq.l  #1,d6
-    bne.s   .lband
-.lnobg:
-    btst    #4,snap_regs+SR_MASK
-    beq.s   .lnof
-    move.l  disp_front,d0
-    beq.s   .lnof
-    move.l  a0,ol_wsprf
-    lea     16(a0),a0
-.lnof:
+    ;; Les deux listes maîtresses : branches de tête, puis STOP (vides)
+    lea     ObjectListM1,a0
+    bsr.s   .lhead
+    lea     ObjectListM0,a0
+    move.l  a0,ol_master
+    bsr.s   .lhead
+    clr.w   ol_count
+    st      ol_full
+    ;; Objets fixes de la fin de liste, sans leur LINK (ajouté par le GPU)
+    lea     ol_tail,a0
     .if ^^defined NOEDGEMASK
     .else
     ;; Cache du bord droit : un morceau de décor peut dépasser de 1 à 7 pixels
     ;; à droite de l'image NES (largeur affichée arrondie à la phrase de 8
     ;; pixels quand le défilement X n'est pas multiple de 8). Objet opaque de
     ;; la couleur de fond (CLUT 255), une seule phrase répétée (DWIDTH = 0).
-    ;; Toujours le même : recalculé seulement si sa place dans la liste change
-    move.l  a0,d0
-    add.l   ol_bias,d0                 ; (deux tampons : place dans ObjectList)
-    cmp.l   edge_at,d0
-    beq.s   .ledge
-    move.l  d0,edge_at
     move.l  #edge_mask,d0
     moveq   #0,d1
-    moveq   #0,d2
-    move.w  #NES_HEIGHT,d3
-    moveq   #8,d4
-    moveq   #0,d5
-    move.l  #256<<16,d7
-    bsr     WriteBitmap8At
-    andi.l  #~$8000,-8(a0)             ; TRANS désactivé
-    andi.l  #~($3FF<<18),-4(a0)        ; DWIDTH = 0
-    lea     -16(a0),a0
-    lea     edge_obj,a1
-    move.l  (a0),(a1)+
-    move.l  4(a0),(a1)+
-    move.l  8(a0),(a1)+
-    move.l  12(a0),(a1)
-.ledge:
-    lea     edge_obj,a1
-    move.l  (a1)+,(a0)+
-    move.l  (a1)+,(a0)+
-    move.l  (a1)+,(a0)+
-    move.l  (a1)+,(a0)+
+    move.l  #NES_HEIGHT,d2
+    move.l  #1<<16,d3
+    move.l  #(1<<28)|(1<<15)|O_DEPTH8|256,d4
+    bsr.s   .lobj
     .endif
     .if ^^defined DIAGOL
     ;; build --diagol : grille de points (CLUT 254, magenta) en dernier objet,
     ;; pour voir si l'OP traite la fin de la liste sur toutes les lignes
     move.l  #diag_bmp,d0
     moveq   #0,d1
-    moveq   #0,d2
-    move.w  #NES_HEIGHT,d3
-    move.w  #256,d4
-    moveq   #0,d5
-    bsr     WriteBitmap8
+    move.l  #NES_HEIGHT,d2
+    move.l  #(1<<16)|(1<<15)|2,d3
+    move.l  #(NES_PITCH_PHRASES<<18)|(1<<15)|O_DEPTH8,d4
+    bsr.s   .lobj
     .endif
     .if ^^defined PERFHUD
-    ;; HUD de mesure : 128 x 8 pixels opaques en haut à gauche de l'image (ligne 8)
+    ;; HUD de mesure : PERF_W x 8 pixels opaques en haut à gauche de l'image
     move.l  #perf_bmp,d0
-    moveq   #0,d1
-    moveq   #0,d2
-    moveq   #8,d3
-    move.w  #PERF_W,d4
-    moveq   #0,d5
-    moveq   #8,d7                      ; ligne 8 (les premières sont souvent rognées)
-    bsr     WriteBitmap8At
-    andi.l  #~$8000,-8(a0)             ; TRANS désactivé (fond noir)
+    moveq   #8,d1                      ; ligne 8 (les premières sont souvent rognées)
+    moveq   #8,d2
+    move.l  #(1<<16)|(PERF_W>>7),d3
+    move.l  #(((PERF_W>>3)&15)<<28)|(NES_PITCH_PHRASES<<18)|(1<<15)|O_DEPTH8,d4
+    bsr.s   .lobj
     .endif
-    ;; nombre d'objets bitmap (RefreshOL), puis STOP (et STOP de garde à
-    ;; l'emplacement fixe OL_STOP)
-    move.l  a0,d0
-    sub.l   ol_wbuf,d0
-    subi.l  #16,d0
-    lsr.l   #4,d0
-    move.w  d0,ol_wcount
-    move.l  #0,(a0)+
+.lstop:
+    clr.l   (a0)+
     move.l  #4,(a0)+
-    movea.l ol_wbuf,a0
-    lea     OL_STOP(a0),a0
-    move.l  #0,(a0)+
-    move.l  #4,(a0)
     rts
-
-;; Bande a3 : lignes [B_LINE0, B_LINE1) de l'écran, origine (B_X, B_Y) dans
-;; l'espace logique 512x480 des 4 nametables ; découpée en morceaux qui
-;; appartiennent chacun à une nametable physique du plan B_PLANE.
-;; a0 = objet suivant (avance) ; conserve a3, d6.
-;; d6 = X (0-255) ; bgo_left / bgo_right = images des nametables de gauche /
-;; droite. a2 et a4-a6 ne doivent pas servir ici : une IRQ peut interrompre
-;; cette construction et les reprend comme contexte 6502 (jag_int).
-CHR_EMPTY       equ $43                ; banque CHR vide (le jeu s'en sert pour masquer)
-bg_planetab:
-    dc.l    bg_planes,bg_planes+PLANE_BYTES
-    dc.l    bg_planes+(2*PLANE_BYTES),bg_planes+(3*PLANE_BYTES)
-BuildBandObjects:
-    move.w  B_LINE1(a3),d0
-    sub.w   B_LINE0(a3),d0
-    ble     .lret
-    ;; banques toutes vides ($43, tuiles transparentes) : rien à afficher
-    lea     B_CHR(a3),a1
-    btst    #4,B_CTRL(a3)              ; table du fond : banques 0-3 ou 4-7
-    beq.s   .lbt
-    lea     16(a1),a1
-.lbt:
-    move.l  #chr_rom+(CHR_EMPTY*1024),d1
-    cmp.l   (a1)+,d1
-    bne.s   .ldraw
-    cmp.l   (a1)+,d1
-    bne.s   .ldraw
-    cmp.l   (a1)+,d1
-    bne.s   .ldraw
-    cmp.l   (a1)+,d1
-    beq     .lret
-.ldraw:
-    move.w  d6,-(sp)
-    move.w  d0,bgo_h                   ; lignes restantes
-    move.w  B_LINE0(a3),bgo_screeny
-    move.w  B_PLANE(a3),d0
-    add.w   d0,d0
-    add.w   d0,d0
-    move.l  bg_planetab(pc,d0.w),d0
-    move.l  d0,bgo_plane
-    move.l  d0,d1
-    move.w  B_X(a3),d6
-    move.b  snap_regs+SR_MIRROR,d5     ; 0 vertical, 1 horizontal, 2 / 3 écran unique
-    bne.s   .lm1
-    btst    #8,d6
-    bne.s   .lmr
-    add.l   #NT_BYTES,d1
-    bra.s   .lmok
-.lm1:
-    cmpi.b  #3,d5
-    bne.s   .lmok
-    add.l   #NT_BYTES,d1
-.lmr:
-    add.l   #NT_BYTES,d0
-.lmok:
-    move.l  d0,bgo_left
-    move.l  d1,bgo_right
-    andi.w  #255,d6
-    move.w  B_Y(a3),d2
-.lym:
-    cmpi.w  #480,d2
-    bcs.s   .lvpiece
-    subi.w  #480,d2
-    bra.s   .lym
-.lvpiece:
-    ;; morceau vertical : jusqu'à la prochaine frontière de nametable (240/480)
-    cmpi.b  #1,snap_regs+SR_MIRROR
-    bne.s   .lv0
-    move.l  bgo_plane,d0               ; miroir horizontal : selon la rangée
-    cmpi.w  #240,d2
-    bcs.s   .lvh
-    add.l   #NT_BYTES,d0
-.lvh:
-    move.l  d0,bgo_left
-    move.l  d0,bgo_right
-.lv0:
-    move.w  #240,bgo_sy                ; rangée suivante
-    cmpi.w  #240,d2
-    bcs.s   .lr0
-    clr.w   bgo_sy
-    subi.w  #240,d2
-.lr0:
-    move.w  #240,d3
-    sub.w   d2,d3                      ; lignes jusqu'à la frontière
-    cmp.w   bgo_h,d3
-    bls.s   .lh
-    move.w  bgo_h,d3
-.lh:
-    move.w  d3,bgo_screenx             ; (hauteur)
-    ;; morceau gauche : colonnes x..255
-    move.l  bgo_left,d0
-    move.w  d6,d1
-    moveq   #7,d5
-    and.w   d1,d5                      ; premier pixel
-    andi.w  #$F8,d1
-    move.w  #256,d4
-    sub.w   d6,d4
-    moveq   #0,d7
-    move.w  bgo_screeny,d7
-    ;; l'OP ne commence qu'à une paire de pixels (bit 0 de FIRSTPIX ignoré sans
-    ;; mise à l'échelle) : X impair -> un pixel de plus, dans la marge à gauche
-    btst    #0,d5
-    beq.s   .leven
-    subq.w  #1,d5
-    addq.w  #1,d4
-    subi.l  #$10000,d7
-.leven:
-    bsr     WriteBitmap8At
-    ;; morceau droit : colonnes 0..x-1 de la nametable voisine
-    tst.w   d6
-    beq.s   .lnoright
-    ;; objet de gauche avec une autre adresse (DATA), LINK + 2 phrases, puis sa
-    ;; propre deuxième phrase (cf. WriteBitmap8At)
-    move.l  bgo_right,d2
-    sub.l   bgo_left,d2
-    move.w  #$F8,d1
-    and.w   d6,d1
-    moveq   #0,d0
-    move.w  d1,d0
-    sub.l   d0,d2
-    lsl.l   #8,d2
-    movem.l -16(a0),d0-d1
-    moveq   #0,d4
-    addi.l  #2<<24,d1
-    addx.l  d4,d0
-    add.l   d2,d0
-    moveq   #7,d5                      ; largeur -> IWIDTH (phrases)
-    add.w   d6,d5
-    lsr.w   #3,d5
-    move.w  d5,d4
-    lsr.w   #4,d5
-    ori.l   #$00018000,d5              ; RELEASE, TRANS
-    ror.w   #4,d4
-    andi.w  #$F000,d4
-    ori.w   #(NES_PITCH_PHRASES<<2),d4
-    swap    d4
-    move.w  #256,d4                    ; X
-    sub.w   d6,d4
-    add.w   a_xpos,d4
-    andi.w  #$FFF,d4
-    ori.w   #(1<<15)|O_DEPTH8,d4
-    move.l  d0,(a0)+
-    move.l  d1,(a0)+
-    move.l  d5,(a0)+
-    move.l  d4,(a0)+
-.lnoright:
-    move.w  bgo_screenx,d3
-    add.w   d3,bgo_screeny
-    move.w  bgo_sy,d2
-    sub.w   d3,bgo_h
-    bgt     .lvpiece
-    move.w  (sp)+,d6
-.lret:
-    rts
-
-;; Calque de sprites d0 -> objet de 16 octets en a0 : d6 = lignes occupées
-;; relevées par le GPU (début << 16 | fin),
-;; 0 = calque vide : bitmap placé sous la fin du balayage (jamais affiché).
-;; L'OP, prioritaire sur le 68000, ne relit plus 256 octets par ligne vide.
-SpriteLayer:
-    moveq   #0,d1                      ; x dans l'image
-    move.w  #256,d4                    ; largeur
-    moveq   #0,d5                      ; premier pixel (FIRSTPIX)
-    move.l  d6,d2
-    beq.s   .lnone
-    swap    d2                         ; première ligne
-    move.w  d6,d3
-    sub.w   d2,d3                      ; hauteur
-    ble.s   .lnone
-    moveq   #0,d7
-    move.w  d2,d7                      ; même ligne à l'écran
-    bra.s   WriteBitmap8At
-.lnone:
-    ;; calque vide : bitmap d'une ligne à un YPOS jamais atteint (980 lignes plus
-    ;; bas : 1986 NTSC / 2042 PAL, < 2048) ; l'OP le saute et suit son lien
-    moveq   #0,d2
-    moveq   #1,d3
-    move.l  #980,d7
-    bra     WriteBitmap8At
-
-;; À l'échange d'image (le GPU a fini ce rendu) : calques de sprites de la
-;; liste qui entre limités aux lignes qu'ils occupent (gs_extb / gs_extf)
-TrimSpriteLayers:
-    move.l  ol_wsprb,d0
-    beq.s   .lf
-    movea.l d0,a0
-    move.l  disp_behind,d0
-    move.l  gs_extb,d6                 ; (RAM GPU : move.l)
-    bsr     SpriteLayer
-.lf:
-    move.l  ol_wsprf,d0
-    beq.s   .lr
-    movea.l d0,a0
-    move.l  disp_front,d0
-    move.l  gs_extf,d6
-    bsr     SpriteLayer
-.lr:
-    rts
-
-;; Bitmap 8 bpp de l'image NES, plein écran (x/y écran = 0)
-WriteBitmap8:
-    moveq   #0,d7
-;; d0 = image (pas 256 octets), d1/d2 = x/y dans l'image (x multiple de 8),
-;; d3 = hauteur, d4 = largeur affichée (pixels), d5 = premier pixel,
-;; d7 = (x écran << 16) | y écran ; a0 = objet (avance de 16 octets).
-;; Détruit d0-d5, d7, a1.
-WriteBitmap8At:
-    tst.w   d3
-    ble     .skip
-    ;; Phrase 1 : DATA(43-63) LINK(24-42) HEIGHT(14-23) YPOS(3-13) TYPE=0
-    ;; DATA = image + y*256 + x, en phrases << 11 = adresse << 8
-    lsl.w   #8,d2
-    or.w    d1,d2
-    andi.l  #$FFFF,d2
-    add.l   d2,d0
+.lhead:
+    ;; +0 : si VC dépasse la fin de l'image -> cache (évite aussi que l'OP ne
+    ;; réaffiche le haut des bitmaps après la reconstruction)
+    lea     strip_obj,a1
+    move.w  a_ypos,d0
+    add.w   #(NES_HEIGHT*2)-1,d0
+    moveq   #2,d1
+    bsr.s   WriteBranch
+    ;; +8 : si VC est avant le haut de l'image -> cache (l'OP ne parcourt pas
+    ;; la liste au-dessus de l'image), sinon objet suivant (+16)
+    move.w  a_ypos,d0
+    moveq   #1,d1
+    bsr.s   WriteBranch
+    bra.s   .lstop
+;; Objet bitmap en a0 : d0 = image, d1 / d2 = ligne et hauteur, d3 / d4 = phrase 2
+;; (TRANS(47) IWIDTH(28-37) DWIDTH(18-27) PITCH(15-17) DEPTH(12-14) XPOS(0-11))
+.lobj:
     lsl.l   #8,d0
-    lea     16(a0),a1
-    adda.l  ol_bias,a1                 ; objet suivant, dans ObjectList
-    move.l  a1,d1
-    lsl.l   #5,d1                      ; LINK << 8
-    swap    d1
-    or.w    d1,d0                      ; LINK bits 8-18
-    move.l  d0,(a0)+
-    swap    d1
-    move.w  d3,d0
-    lsr.w   #2,d0
-    or.w    d0,d1                      ; LINK bits 0-7, HEIGHT bits 2-9
-    swap    d1
-    andi.w  #3,d3
-    ror.w   #2,d3                      ; HEIGHT bits 0-1
-    move.w  d7,d0
-    add.w   d0,d0                      ; demi-lignes
-    add.w   a_ypos,d0
-    lsl.w   #3,d0
-    or.w    d3,d0
-    move.w  d0,d1
-    move.l  d1,(a0)+
-    ;; Phrase 2 : FIRSTPIX(49-54) RELEASE TRANS(47) RMW REFLECT INDEX(38-44)
-    ;; IWIDTH(28-37) DWIDTH(18-27) PITCH(15-17) DEPTH(12-14) XPOS(0-11)
-    ;; RELEASE (bit 48) : objet 8 bpp, le bus est rendu entre ses lectures
-    add.w   d5,d4
-    addq.w  #7,d4
-    lsr.w   #3,d4                      ; IWIDTH (phrases)
-    lsl.w   #4,d5                      ; FIRSTPIX (pixels 8 bits : x8)
-    addq.w  #1,d5                      ; RELEASE
-    swap    d5
-    move.w  d4,d5
-    lsr.w   #4,d5
-    ori.w   #$8000,d5                  ; TRANS
-    move.l  d5,(a0)+
-    ror.w   #4,d4
-    andi.w  #$F000,d4
-    ori.w   #(NES_PITCH_PHRASES<<2),d4
-    swap    d4
-    swap    d7
-    add.w   a_xpos,d7
-    andi.w  #$FFF,d7
-    ori.w   #(1<<15)|O_DEPTH8,d7
-    move.w  d7,d4
+    move.l  d0,(a0)+                   ; DATA(43-63)
+    add.w   d1,d1                      ; demi-lignes
+    add.w   a_ypos,d1
+    lsl.w   #3,d1
+    moveq   #14,d0
+    lsl.l   d0,d2
+    or.w    d1,d2                      ; HEIGHT(14-23) YPOS(3-13)
+    move.l  d2,(a0)+
+    move.l  d3,(a0)+
+    add.w   a_xpos,d4
     move.l  d4,(a0)+
-.skip:
     rts
 
 WriteBranch:
@@ -2195,7 +1828,7 @@ nes_rgb16:
 dbg_colors:
     dc.w    $8410,$F800,$F83F,$FC20,$FFFF,$0000,$0000,$0000
     .if ^^defined PERFHUD
-;; Police du HUD perfhud (8 x 8, bit 7 = pixel de gauche) : 0-9 J A R G % espace
+;; Police du HUD perfhud (8 x 8, bit 7 = pixel de gauche) : 0-9 J A R G % espace B
 perf_font:
     dc.b    $70,$88,$98,$A8,$C8,$88,$70,$00                ; 0
     dc.b    $20,$60,$20,$20,$20,$20,$70,$00                ; 1
@@ -2214,7 +1847,6 @@ perf_font:
     dc.b    $C0,$C8,$10,$20,$40,$98,$18,$00                ; %
     dc.b    $00,$00,$00,$00,$00,$00,$00,$00                ;  
     dc.b    $F0,$88,$88,$F0,$88,$88,$F0,$00                ; B
-    dc.b    $80,$80,$80,$80,$80,$80,$F8,$00                ; L
     .even
     .endif
 ;; Diagnostic des exceptions (hors BSS : conservé si le démarrage est rejoué)
@@ -2288,10 +1920,6 @@ a_vdb:          ds.w    1
 a_vde:          ds.w    1
 a_ypos:         ds.w    1
 a_xpos:         ds.w    1              ; XPOS (pixels) du bord gauche de l'image NES
-bgo_sy:         ds.w    1
-bgo_screenx:    ds.w    1
-bgo_screeny:    ds.w    1
-bgo_h:          ds.w    1
 int_enables:    ds.w    1              ; interruptions Tom actives (C_VIDENA, C_PITENA)
 clut_last:      ds.l    8              ; palette NES chargée dans la CLUT
     .if ^^defined DIAGOL
@@ -2301,14 +1929,9 @@ diag_bmp:       ds.b    256*NES_HEIGHT ; grille de diagnostic (--diagol)
 snap_otmp:      ds.l    8              ; entrées du HUD mises de côté (HudFirst)
 hud_pos:        ds.w    8              ; leurs positions
 ol_count:       ds.w    1              ; objets bitmap de la liste affichée (RefreshOL)
-ol_wcount:      ds.w    1              ; idem pour la liste construite
 ol_full:        ds.b    1              ; liste neuve : copie complète
 vram_rot:       ds.b    1              ; bloc VRAM recopié d'office (TakeSnapshot)
-ol_wbuf:        ds.l    1              ; tampon où BuildObjectList écrit
 ol_master:      ds.l    1              ; liste maîtresse affichée
-ol_bias:        ds.l    1              ; ObjectList - ol_wbuf (liens)
-ol_building:    ds.b    1              ; PrepareNextOL en cours
-ol_next_ready:  ds.b    1              ; liste de l'instantané en attente prête
 vc_vbl:         ds.w    1              ; VC au début de la dernière VBL
 frame_hl:       ds.w    1              ; demi-lignes par image (525 NTSC, 625 PAL)
 vbl_take:       ds.b    1              ; VBL : instantané à prendre (GPU libre)
@@ -2317,16 +1940,10 @@ nmi_tardy:      ds.b    1              ; NMI de cette image parti en retard (bit
 snd_busy:       ds.b    1              ; SoundField en cours
 nmi_late:       ds.b    1              ; dernier NMI abrégé (jeu en retard) : pas d'instantané
     .even
-edge_at:        ds.l    1              ; place du cache du bord droit dans la liste, et
-edge_obj:       ds.l    4              ; son objet (BuildObjectList)
-ol_wsprb:       ds.l    1              ; objets des calques de sprites dans la liste
-ol_wsprf:       ds.l    1              ; construite (0 = absent ; TrimSpriteLayers)
 vbl_swapped:    ds.b    1              ; image échangée à cette VBL
-    .even
     .even
 stat_lag:       ds.l    1              ; images de jeu perdues (VBL sans NMI complet)
 stat_gpubusy:   ds.l    1              ; VBL arrivées pendant un rendu GPU (image sautée)
-stat_ldrop:     ds.l    1              ; VBL où la liste d'objets n'était pas prête (image sautée)
 stat_drawn:     ds.l    1              ; images affichées
 stat_nmi:       ds.l    1              ; images de jeu (NMI complets terminés)
 irq_nom16:      ds.w    1              ; ligne NES (1/16) de la prochaine IRQ (modèle du compteur VRC4)
@@ -2341,6 +1958,9 @@ dbg_gpuwait:    ds.l    1              ; build --jagdebug : frames d'attente du 
 gpu_dbg:        ds.l    1              ; dernière étape atteinte par le GPU
 dbg_dspcount:   ds.l    1              ; compteur d'échantillons DSP à la VBL précédente
     .long
+ol_wbuf:        ds.l    1              ; liste maîtresse que le GPU écrit (gpu_ol)
+ol_wcount:      ds.l    1              ; ses objets bitmap
+ol_tail:        ds.l    (3*4)+2        ; objets fixes de la fin de liste, et STOP
 snap_pending:   ds.l    1              ; instantané en cours de rendu
 snap_front:     ds.l    1              ; tampons de sprites du rendu en cours
 snap_behind:    ds.l    1
@@ -2349,9 +1969,6 @@ disp_behind:    ds.l    1
 snap_regs:      ds.b    SNAP_REGS_SIZE ; palette + registres de l'instantané
 snap_vram:      ds.b    2048
 snap_oam:       ds.b    256
-bgo_plane:      ds.l    1
-bgo_left:       ds.l    1
-bgo_right:      ds.l    1
 rlog_count:     ds.l    1              ; bandes enregistrées pendant la frame en cours
 snap_nbands:    ds.l    1
 snap_planes_n:  ds.l    1              ; nombre de bandes quand leurs plans ont été choisis
@@ -2399,10 +2016,9 @@ gpu_start_vc:   ds.w    1              ; VC au départ du rendu
 idle_on:        ds.b    1
 gpu_on:         ds.b    1
 perf_bdrop:     ds.w    1              ; images sautées : GPU pas fini (B)
-perf_ldrop:     ds.w    1              ; images sautées : liste pas prête (L)
-perf_txt:       ds.b    24             ; caractères affichés (index de perf_font)
+perf_txt:       ds.b    20             ; caractères affichés (index de perf_font)
     .phrase
-perf_bmp:       ds.b    256*8          ; 128 x 8 pixels utiles (pas de 256 octets)
+perf_bmp:       ds.b    256*8          ; PERF_W x 8 pixels utiles (pas de 256 octets)
     .endif
     .long
 bss_end:
