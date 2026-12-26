@@ -1,30 +1,31 @@
 # Relais : état du projet au 2026-12-26
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-quatrième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-cinquième retour »).
 
 ## Où on en est
 
-- Branche `feat/upgrade`, commits locaux, pas encore poussés. `dist/` et `output/` ne sont pas dans git.
-- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code (commit « Son : la musique et les bruitages ne se coupent plus »).
+- Branche `feat/upgrade`. `dist/` et `output/` ne sont pas dans git.
+- Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code.
+- Vitesse en jeu (NTSC, jagrun, scènes chargées) : 87 à 100 % des images de jeu selon le niveau, contre 63 à 85 % avant. La musique garde son tempo même quand le jeu ralentit.
 - L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC. Validée à la main par l'utilisateur le 2026-12-26 (émulateur non précisé).
 - Autour de l'image, tout est noir en NTSC et en PAL : haut et bas (`strip_obj`), côtés (`HDB` / `HDE` dans `InitVideo`).
 - Dans l'introduction seulement, les gros sprites passent devant les petits (`.lintro` dans `nes_hle.s`). Coût en NTSC (JagMCP, 3000 images) : 2164 images affichées contre 2172 avant, surtout dans la scène des ennemis.
 - Son : deux voies de plus que la NES, la musique et les bruitages ne se coupent plus (`_sound_patches` dans `rom_patches.py`, registres fictifs `$4018`-`$401C`, `dsp.s`). Deux bruitages en même temps se coupent toujours, selon la priorité du jeu.
-- Derniers contrôles : `recomp_test` à 0 échec, `sound_test` à 0 écart, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL. Vitesse inchangée par le son (`jagrun`, et JagMCP en PAL). Cette version n'a pas été essayée dans l'interface de jagemu, Virtual Jaguar ni BigPEmu.
+- Derniers contrôles : `recomp_test` à 0 échec, `sound_test` à 0 écart, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL. Cette version n'a pas été essayée dans l'interface de jagemu, Virtual Jaguar ni BigPEmu.
 
 ## À faire
 
 1. **Écoute à la main** dans jagemu, Virtual Jaguar, puis BigPEmu, avec les cartouches actuelles de `dist/` : équilibre entre la musique et les tirs, batterie, pause, changements de musique (boss, fin de niveau). Personne n'a encore jugé le son à l'oreille. Tous les carrés partagent `MIX_PULSE`, tous les bruits `MIX_NOISE` (`dsp.s`) : pour régler les bruitages ou la batterie à part, leur donner leur propre coefficient dans l'interruption I2S.
 2. **Matériel réel** : jamais essayé.
 3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
-4. **Retard restant en jeu**, mesuré dans jagrun (NTSC, 900 champs, démarrage compris) : 48 à 98 images selon le niveau. La NES ralentit aussi, donc zéro n'est pas le but. Pistes : `hle_sprites`, copie de l'OAM (`rt_wr_4014`), `WriteBitmap8At`.
+4. **Retard restant en jeu** (NTSC) : 0 à 13 % des images de jeu dans les scènes chargées, le niveau 3 étant le pire. La NES n'y ralentit presque pas. Première piste : construire la liste d'objets (`BuildObjectList`) sur le GPU, environ 7 % d'un champ ; ensuite `hle_sprites` et la copie de l'OAM (`rt_wr_4014`).
 
 ## Pièges à connaître
 
 - **Ordre NMI / IRQ :** la première IRQ d'une image ne doit jamais passer avant la remise en place du défilement et des banques CHR par le NMI. Elle reste masquée de `hle_nmi_cli` (`$EB08`) à la fin de `hle_chr_all` (`$EBBB`). Sinon, des lettres remplacent les visages.
 - **`PrebuildOL`** est appelé dans `hle_chr_all`. Plus tôt, il retarde les banques CHR ; après le NMI, la liste arrive trop tard au niveau 2.
 - **Registres :** le code 68000 interruptible (`PrebuildOL`, `hle_*`) garde a2, a4, a5 et a6 au contexte 6502. Une IRQ les reprend ; un oubli a déjà figé le jeu.
-- **NMI abrégé** (`$24` ≠ 0) : son image n'est pas affichée (`nmi_late`). `stat_drawn` plus petit que `stat_nmi` est donc normal quand le jeu est en retard.
+- **NMI en retard :** en jeu, le NMI ne part jamais par-dessus un autre, une IRQ ou un tour du pilote son (fin de `jag_int`) ; sinon le pilote son est corrompu et le jeu se fige. Il part au plus tard `NMI_LATE_MAX` lignes après la VBL. Dans les autres scènes, le NMI abrégé de la NES (`$24` ≠ 0) reste, et son image n'est pas affichée (`nmi_late`).
 - **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
 - **Coût de l'OP :** un objet de plus sur toute l'image ralentit le jeu (essaims : 146 → 127 pas pour 150 champs). Le cache noir (`strip_obj`) ne sert donc que hors de l'image.
 - **JagMCP est en PAL :** `CONFIG` y vaut PAL, donc ses mesures sont celles du PAL (20 % de temps en plus par image). Pour le NTSC, construire dans une copie du projet une cartouche dont `InitVideo` ignore `CONFIG` et écrit `VP` = 523 et `HP` = 844.

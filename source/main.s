@@ -273,6 +273,11 @@ InitDSP:
     move.l  #DSPGO,D_CTRL
     rts
 
+;; Retard maximal (lignes NES) d'un NMI complet : il reste le temps des IRQ
+NMI_LATE_MAX    equ 185
+NMI_TARDY_MIN   equ 16                 ; en retard à partir de là
+NMI_TARDY_WAIT  equ 24                 ; attente minimale de sa 1re IRQ (lignes)
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Interruption (niveau 0) : vidéo -> NMI, PIT -> IRQ VRC4
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -315,10 +320,12 @@ jag_int:
     ;; blitter (la garder pendant le NMI, qui dure presque une image au niveau 2,
     ;; affamait le GPU : mesuré dans JagMCP, 2 images sur 3 sautées)
     move.w  #0,INT2
-    ;; Contexte du code 6502 interrompu (a2 = pile 6502...) pour rt_nmi/rt_irq
-    movem.l 2(sp),d0-d7/a0-a6
-    lea     rt_vars,a6
+    ;; Contexte du code 6502 interrompu pour rt_nmi_body / rt_irq : a2 (pile
+    ;; 6502), a4, a5 (jag_vbl les détruit) ; A, X, Y ne servent pas au gestionnaire
+    ;; et le code interrompu les retrouve à la fin, comme le reste (movem)
     move.w  (sp)+,d7
+    movea.l 40(sp),a2
+    movem.l 48(sp),a4-a5
     ;; Les gestionnaires 6502 peuvent durer : les interruptions restent
     ;; possibles pendant leur exécution (IRQ pendant le NMI, comme sur NES)
     btst    #0,d7
@@ -326,25 +333,31 @@ jag_int:
     btst    #7,rt_ppuctrl(a6)
     beq.s   .nonmi
     move.w  #$2000,sr
-    ;; NMI imbriqué ($24 : le NMI précédent n'a pas fini) : le jeu ne fait que le
-    ;; son et l'IRQ, sans remettre défilement ni banques CHR -> l'état PPU de
-    ;; cette image est faux, l'instantané suivant est sauté (jag_vbl)
+    ;; En jeu ($78 < 2), le NMI est demandé (nmi_pend) et part à la sortie, dès que
+    ;; plus rien n'est en cours : si le précédent n'a pas fini, il part en retard et
+    ;; l'image de jeu n'est pas perdue. Les lignes des IRQ sont calculées
+    ;; (irq_nom16), l'affichage reste donc juste.
+    cmpi.b  #2,nes_ram+$78
+    bcc.s   .lscene
+    bset    #0,nmi_pend
+    beq.s   .nonmi
+    bsr     SoundField                 ; un NMI attend déjà : image perdue
+    bra.s   .nonmi
+    ;; Autres scènes : tout de suite, imbriqué comme sur NES. Si le précédent n'a pas
+    ;; fini ($24), le jeu ne fait que le son et l'IRQ, sans remettre défilement ni
+    ;; banques CHR -> l'état PPU de cette image est faux, l'instantané suivant est
+    ;; sauté (jag_vbl)
+.lscene:
     tst.b   rt_innmi(a6)
     beq.s   .lfresh
     tst.b   nes_ram+$24
-    sne     nmi_late
+    beq.s   .lfresh
+    st      nmi_late
+    addq.l  #1,stat_lag
 .lfresh:
-    move.b  jag_in_irq,-(sp)           ; NMI pendant une IRQ : écritures « NMI »
-    sf      jag_in_irq
-    bsr     rt_nmi
-    move.b  (sp)+,jag_in_irq
-    addq.l  #1,stat_nmi
-    .if ^^defined PERFHUD
-    addq.w  #1,perf_nmi                ; image de jeu terminée
-    .endif
-    ;; liste d'objets de l'image que le GPU rend : normalement déjà faite au
-    ;; début du NMI, après ses écritures PPU (hle_chr_all)
-    bsr     PrebuildOL
+    moveq   #0,d3
+    bsr     RunNmi
+    movea.l 40(sp),a2                  ; (pour rt_irq)
 .nonmi:
     btst    #3,d7
     beq.s   .noirq
@@ -353,8 +366,91 @@ jag_int:
     move.w  #$2000,sr
     bsr     rt_irq
 .noirq:
+    ;; NMI demandé : seulement si on n'interrompt ni un NMI, ni une IRQ, ni un tour
+    ;; du pilote son (le jeu y lance des sons)
+    tst.b   nmi_pend
+    beq.s   .lend
+    tst.b   rt_innmi(a6)
+    bne.s   .lend
+    tst.b   jag_in_irq
+    bne.s   .lend
+    tst.b   snd_busy
+    bne.s   .lend
+    move.w  #$2000,sr
+    bclr    #0,nmi_pend
+    beq.s   .lend
+    btst    #7,rt_ppuctrl(a6)
+    beq.s   .lend
+    movea.l 40(sp),a2
+    movem.l 48(sp),a4-a5
+    bsr     NesLine
+    moveq   #0,d3
+    cmpi.w  #241+NMI_TARDY_MIN,d2
+    blt.s   .lrun
+    moveq   #1,d3
+    cmpi.w  #241+NMI_LATE_MAX,d2
+    blt.s   .lrun
+    st      nmi_late                   ; trop tard pour ses IRQ : image perdue
+    bsr     SoundField
+    bra.s   .noirq
+.lrun:
+    bsr     RunNmi
+    bra.s   .noirq
+.lend:
     movem.l (sp)+,d0-d7/a0-a6
     rte
+
+;; Gestionnaire NMI 6502 ; d3 = 1 s'il part en retard. a2, a4-a6 valides ;
+;; conserve d7.
+RunNmi:
+    move.b  jag_in_irq,-(sp)           ; NMI pendant une IRQ : écritures « NMI »
+    move.w  d7,-(sp)
+    ;; En jeu, les 3 IRQ d'une image ($75) sont finies avant son NMI suivant.
+    ;; Sinon (NMI tardif) la chaîne repart de zéro, ses tours du pilote son restent
+    ;; dus ; $75 > 2 ne reviendrait jamais à 0
+    move.b  nes_ram+$75,d1
+    beq.s   .lwhole
+    cmpi.b  #2,nes_ram+$78
+    bcc.s   .lwhole
+    clr.b   nes_ram+$75
+    moveq   #3,d0
+    sub.b   d1,d0
+    bls.s   .lwhole
+    add.b   d0,snd_owed
+.lwhole:
+    move.b  d3,nmi_tardy
+    sf      jag_in_irq
+    bsr     rt_nmi_body
+    tst.b   nes_ram+$24
+    bne.s   .labr                      ; (NMI abrégé)
+    addq.l  #1,stat_nmi
+    .if ^^defined PERFHUD
+    addq.w  #1,perf_nmi                ; image de jeu terminée
+    .endif
+.labr:
+    ;; liste d'objets de l'image que le GPU rend : normalement déjà faite au
+    ;; début du NMI, après ses écritures PPU (hle_chr_all)
+    bsr     PrebuildOL
+    move.w  (sp)+,d7
+    move.b  (sp)+,jag_in_irq
+    rts
+
+;; Image de jeu perdue : ses 4 tours du pilote son (NMI et 3 IRQ), rien d'autre.
+;; a2, a4-a6 valides ; conserve d7.
+SoundField:
+    addq.l  #1,stat_lag
+    move.w  d7,-(sp)
+    move.b  rt_ip(a6),-(sp)            ; (interpréteur éventuellement interrompu)
+    moveq   #0,d1
+    moveq   #0,d2
+    addq.b  #3,snd_owed
+    addq.b  #1,snd_busy
+    subq.w  #2,a2
+    jsr     hle_sndtick
+    subq.b  #1,snd_busy
+    move.b  (sp)+,rt_ip(a6)
+    move.w  (sp)+,d7
+    rts
 
 ;; Début de VBL : affichage de la dernière image rendue, palette, manettes,
 ;; instantané de l'état PPU pour le GPU
@@ -366,11 +462,7 @@ jag_vbl:
     .if ^^defined PERFHUD
     bsr     PerfVbl
     .endif
-    ;; Statistiques : image NES pas finie (NMI en cours), rendu GPU pas fini
-    tst.b   rt_innmi(a6)
-    beq.s   .lnolag
-    addq.l  #1,stat_lag
-.lnolag:
+    ;; Statistiques : rendu GPU pas fini
     move.l  gpu_busy,d1                ; RAM GPU : move.l seulement
     beq.s   .lnodrop
     addq.l  #1,stat_gpubusy
@@ -380,14 +472,14 @@ jag_vbl:
     bsr     JagDebugColor
     .endif
     .if ^^defined PERFHUD
-    ;; build --perfhud : fond rouge = image NES en retard (NMI pas fini),
+    ;; build --perfhud : fond rouge = image de jeu perdue (NMI abrégé),
     ;; orange = rendu GPU pas fini (image sautée), noir sinon
     moveq   #0,d0
     move.l  gpu_busy,d1                ; RAM GPU : move.l seulement
     beq.s   .lph1
     move.w  #$FC00,d0                  ; orange
 .lph1:
-    tst.b   rt_innmi(a6)
+    tst.b   nmi_late
     beq.s   .lph2
     move.w  #$F800,d0                  ; rouge
 .lph2:
@@ -453,9 +545,17 @@ jag_vbl:
     .if ^^defined NODRAW
     sf      vbl_take                   ; build --nodraw : le GPU ne dessine rien
     .endif
+    tst.b   nmi_pend                   ; NMI de l'image pas encore fait : idem
+    bne.s   .lskip
+    btst    #0,nmi_tardy               ; parti en retard, et ses IRQ ($75) pas toutes
+    beq.s   .lntardy                   ; faites : bandes incomplètes, idem
+    tst.b   nes_ram+$75
+    bne.s   .lskip
+.lntardy:
     tst.b   nmi_late                   ; image faite par un NMI abrégé : l'image
     beq.s   .lntk                      ; affichée reste
     sf      nmi_late
+.lskip:
     clr.l   rlog_count
     bra.s   .lnotake
 .lntk:
@@ -830,7 +930,15 @@ TakeSnapshot:
     bset    d1,d0
     lea     nes_vram,a0
     lea     snap_vram,a1
-    moveq   #31,d6
+    moveq   #3,d6
+.lvb:                                  ; par groupes de 8 blocs : la plupart sont intacts
+    lea     512(a0),a4
+    tst.b   d0
+    bne.s   .lv
+    lsr.l   #8,d0
+    movea.l a4,a0
+    lea     512(a1),a1
+    bra.s   .lvg
 .lv:
     lsr.l   #1,d0
     bcc.s   .lvn
@@ -841,7 +949,10 @@ TakeSnapshot:
 .lvn:
     lea     64(a0),a0
     lea     64(a1),a1
-    dbra    d6,.lv
+    cmpa.l  a4,a0
+    bne.s   .lv
+.lvg:
+    dbra    d6,.lvb
     lea     nes_oam,a0
     lea     snap_oam,a1
     moveq   #(256/32)-1,d0
@@ -1053,7 +1164,7 @@ OriginY:
     rts
 
 ;; Avant une IRQ 6502 : état de début d'image si c'est la première de la frame
-;; (appelé par rt_run_irq ; conserve tous les registres sauf d3-d5, a0, a1)
+;; (détruit d0-d5, a0, a1, a3 : appelée avant le gestionnaire 6502)
 jag_raster_pre:
     sf      rt_vset(a6)
     ;; ligne nominale de cette IRQ ; la suivante (rechargement automatique du
@@ -1073,9 +1184,11 @@ jag_raster_pre:
     addi.w  #256,d4
     lsl.w   #4,d4
     add.w   d4,d5
-    bsr     IrqWrapLine
+    cmpi.w  #262*16,d5                 ; (< 2 images : une soustraction suffit)
+    bcs.s   .lwr
+    subi.w  #262*16,d5
+.lwr:
     move.w  d5,irq_nom16
-    lsr.w   #4,d4
     st      pit_todo                   ; IRQ suivante (rechargement) : jag_raster_post
     ;; IRQ d'une nouvelle image NES (ligne du modèle pas après la dernière
     ;; bande) alors que le journal contient déjà des bandes : ce sont celles
@@ -1093,13 +1206,11 @@ jag_raster_pre:
 .lcap:
     tst.l   rlog_count
     bne.s   .lr
-    movem.l d0-d2/a3,-(sp)
     lea     rlog_bands,a0
     bsr     CaptureBand
     clr.w   B_LINE0(a0)
     move.l  #1,rlog_count
     sf      rt_pdirty(a6)              ; changements suivis à partir d'ici
-    movem.l (sp)+,d0-d2/a3
 .lr:
     rts
 
@@ -1306,9 +1417,8 @@ BuildObjectList:
     beq.s   .lnob
     move.l  disp_behind,d0
     beq.s   .lnob
-    move.l  a0,ol_wsprb                ; ajusté à l'échange (TrimSpriteLayers)
-    moveq   #-1,d6
-    bsr     SpriteLayer
+    move.l  a0,ol_wsprb                ; objet écrit à l'échange (TrimSpriteLayers)
+    lea     16(a0),a0
 .lnob:
     ;; Décor : une série d'objets par bande
     btst    #3,snap_regs+SR_MASK
@@ -1327,8 +1437,7 @@ BuildObjectList:
     move.l  disp_front,d0
     beq.s   .lnof
     move.l  a0,ol_wsprf
-    moveq   #-1,d6
-    bsr     SpriteLayer
+    lea     16(a0),a0
 .lnof:
     .if ^^defined NOEDGEMASK
     .else
@@ -1336,6 +1445,12 @@ BuildObjectList:
     ;; à droite de l'image NES (largeur affichée arrondie à la phrase de 8
     ;; pixels quand le défilement X n'est pas multiple de 8). Objet opaque de
     ;; la couleur de fond (CLUT 255), une seule phrase répétée (DWIDTH = 0).
+    ;; Toujours le même : recalculé seulement si sa place dans la liste change
+    move.l  a0,d0
+    add.l   ol_bias,d0                 ; (deux tampons : place dans ObjectList)
+    cmp.l   edge_at,d0
+    beq.s   .ledge
+    move.l  d0,edge_at
     move.l  #edge_mask,d0
     moveq   #0,d1
     moveq   #0,d2
@@ -1346,6 +1461,18 @@ BuildObjectList:
     bsr     WriteBitmap8At
     andi.l  #~$8000,-8(a0)             ; TRANS désactivé
     andi.l  #~($3FF<<18),-4(a0)        ; DWIDTH = 0
+    lea     -16(a0),a0
+    lea     edge_obj,a1
+    move.l  (a0),(a1)+
+    move.l  4(a0),(a1)+
+    move.l  8(a0),(a1)+
+    move.l  12(a0),(a1)
+.ledge:
+    lea     edge_obj,a1
+    move.l  (a1)+,(a0)+
+    move.l  (a1)+,(a0)+
+    move.l  (a1)+,(a0)+
+    move.l  (a1)+,(a0)+
     .endif
     .if ^^defined DIAGOL
     ;; build --diagol : grille de points (CLUT 254, magenta) en dernier objet,
@@ -1539,20 +1666,14 @@ BuildBandObjects:
 .lret:
     rts
 
-;; Calque de sprites d0 -> objet de 16 octets en a0 : d6 = -1 toute la
-;; hauteur ; sinon lignes occupées relevées par le GPU (début << 16 | fin), et
+;; Calque de sprites d0 -> objet de 16 octets en a0 : d6 = lignes occupées
+;; relevées par le GPU (début << 16 | fin),
 ;; 0 = calque vide : bitmap placé sous la fin du balayage (jamais affiché).
 ;; L'OP, prioritaire sur le 68000, ne relit plus 256 octets par ligne vide.
 SpriteLayer:
     moveq   #0,d1                      ; x dans l'image
     move.w  #256,d4                    ; largeur
     moveq   #0,d5                      ; premier pixel (FIRSTPIX)
-    cmpi.l  #-1,d6
-    bne.s   .lext
-    moveq   #0,d2
-    move.w  #NES_HEIGHT,d3
-    bra.s   WriteBitmap8
-.lext:
     move.l  d6,d2
     beq.s   .lnone
     swap    d2                         ; première ligne
@@ -1918,23 +2039,37 @@ jag_irq_acked:
 ;; PIT : interruption à la ligne NES d5 (1/16), comptée depuis la ligne
 ;; affichée maintenant (VC) ; d4 = période (lignes). Cible déjà dépassée
 ;; (attente de plus d'une période) : dès que possible. Le rechargement
-;; suivant (une période) est fait par jag_int. Conserve tous les registres.
+;; suivant (une période) est fait par jag_int. Détruit d3-d5, a0.
 ;; PitAtNmi : programmation faite par le NMI, qui commence sur Jaguar bien
 ;; après la VBL (liste d'objets...) : au moins une période d'attente, comme le
 ;; compteur du VRC4, pour que l'IRQ n'interrompe pas le début du NMI (banques
 ;; CHR de l'image) plus tôt que sur NES ; les IRQ suivantes rattrapent leur ligne.
 PitAtNmi:
-    movem.l d2-d3/d5,-(sp)
     move.w  d4,d3
     lsr.w   #1,d3                      ; attente minimale
+    ;; NMI parti en retard : juste le temps de finir son tour du pilote son (une
+    ;; IRQ qui l'interrompt saute le sien, $55), pour que les IRQ tiennent dans l'image
+    btst    #0,nmi_tardy
+    beq.s   PitAtGo
+    cmpi.w  #NMI_TARDY_WAIT,d3
+    bls.s   PitAtGo
+    moveq   #NMI_TARDY_WAIT,d3
     bra.s   PitAtGo
 PitAt:
-    movem.l d2-d3/d5,-(sp)
     moveq   #1,d3
 PitAtGo:
     lsr.w   #4,d5
-    bsr.s   NesLine
-    sub.w   d2,d5                      ; lignes à attendre (modulo 262)
+    movea.w d4,a0
+    lea     16(a0),a0
+    move.w  VC,d4                      ; ligne NES actuelle (cf. NesLine)
+    andi.w  #$7FF,d4
+    sub.w   vc_vbl,d4
+    bpl.s   .l1
+    add.w   frame_hl,d4
+.l1:
+    asr.w   #1,d4
+    addi.w  #241,d4
+    sub.w   d4,d5                      ; lignes à attendre (modulo 262)
 .lneg:
     tst.w   d5
     bgt.s   .lpos
@@ -1946,10 +2081,8 @@ PitAtGo:
     subi.w  #262,d5
     bra.s   .lpos
 .lmod:
-    move.w  d4,d2
-    addi.w  #16,d2
-    cmp.w   d2,d5
-    bls.s   .lmin
+    cmpa.w  d5,a0                      ; période + 16
+    bge.s   .lmin
     move.w  d3,d5                      ; en retard sur la cible
 .lmin:
     cmp.w   d3,d5
@@ -1959,7 +2092,6 @@ PitAtGo:
     subq.w  #1,d5
     move.w  #PIT_LINE,PIT0
     move.w  d5,PIT1
-    movem.l (sp)+,d2-d3/d5
     rts
 
 ;; d2 = ligne NES actuelle selon le compteur vidéo, comptée depuis la VBL
@@ -2180,18 +2312,23 @@ ol_next_ready:  ds.b    1              ; liste de l'instantané en attente prêt
 vc_vbl:         ds.w    1              ; VC au début de la dernière VBL
 frame_hl:       ds.w    1              ; demi-lignes par image (525 NTSC, 625 PAL)
 vbl_take:       ds.b    1              ; VBL : instantané à prendre (GPU libre)
+nmi_pend:       ds.b    1              ; NMI en attente de la fin du précédent
+nmi_tardy:      ds.b    1              ; NMI de cette image parti en retard (bit 0)
+snd_busy:       ds.b    1              ; SoundField en cours
 nmi_late:       ds.b    1              ; dernier NMI abrégé (jeu en retard) : pas d'instantané
     .even
+edge_at:        ds.l    1              ; place du cache du bord droit dans la liste, et
+edge_obj:       ds.l    4              ; son objet (BuildObjectList)
 ol_wsprb:       ds.l    1              ; objets des calques de sprites dans la liste
 ol_wsprf:       ds.l    1              ; construite (0 = absent ; TrimSpriteLayers)
 vbl_swapped:    ds.b    1              ; image échangée à cette VBL
     .even
     .even
-stat_lag:       ds.l    1              ; VBL arrivées pendant le NMI (image NES en retard)
+stat_lag:       ds.l    1              ; images de jeu perdues (VBL sans NMI complet)
 stat_gpubusy:   ds.l    1              ; VBL arrivées pendant un rendu GPU (image sautée)
 stat_ldrop:     ds.l    1              ; VBL où la liste d'objets n'était pas prête (image sautée)
 stat_drawn:     ds.l    1              ; images affichées
-stat_nmi:       ds.l    1              ; images de jeu (NMI terminés)
+stat_nmi:       ds.l    1              ; images de jeu (NMI complets terminés)
 irq_nom16:      ds.w    1              ; ligne NES (1/16) de la prochaine IRQ (modèle du compteur VRC4)
 irq_cur16:      ds.w    1              ; ligne NES (1/16) de l'IRQ en cours
 irq_cur:        ds.w    1              ; ligne NES (entière) de l'IRQ en cours

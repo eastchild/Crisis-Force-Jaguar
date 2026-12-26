@@ -55,25 +55,32 @@ hle_pads:
     ori.b   #$40,d4
     move.b  d4,ZP+$05(a5)
     lea     ZP(a5,d1.w),a0
-    move.b  (a0),d0
-    move.b  1(a0),d2
-    move.b  rt_pad(a6),d4              ; bits lus du 0 (A) au 7
-    move.b  rt_pad2(a6),d5
-    moveq   #7,d3
-.lpb:
-    lsr.b   #1,d4
-    roxl.b  #1,d0
-    lsr.b   #1,d5
-    roxl.b  #1,d2                      ; X : bit sorti (dernier = retenue finale)
-    dbra    d3,.lpb
+    move.b  1(a0),d5
+    move.b  rt_pad(a6),d4              ; bits lus du 0 (A) au 7 : octet retourné
+    bsr.s   .lrev
+    move.b  d0,(a0)+
+    move.b  rt_pad2(a6),d4
+    bsr.s   .lrev
     move.b  d0,(a0)
-    move.b  d2,1(a0)
+    lsr.b   #1,d5                      ; X = ancien bit 0 (retenue finale)
     st      rt_padshift(a6)            ; registres vidés (remplis de 1)
     st      rt_padshift2(a6)
     moveq   #$30,d0                    ; (moveq ne touche pas X)
     moveq   #0,d2                      ; Y = 0 : Z = 1, N = 0
     addq.w  #2,a2
     rts
+;; d4.b -> d0.b, bits dans l'ordre inverse. Détruit d3, d4.
+.lrev:
+    moveq   #$0F,d3
+    and.w   d4,d3
+    move.b  .lrevt(pc,d3.w),d0
+    lsl.b   #4,d0
+    lsr.b   #4,d4
+    andi.w  #$0F,d4
+    or.b    .lrevt(pc,d4.w),d0
+    rts
+.lrevt:
+    dc.b    0,8,4,12,2,10,6,14,1,9,5,13,3,11,7,15
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; $8001 (banque 4) : objets (tableaux en WRAM $6000-$61FF) -> OAM ($0200)
@@ -89,6 +96,7 @@ hle_pads:
 
 hle_sprites:
     lea     nes_ram+$200,a1
+    clr.w   hle_free
     clr.b   hle_hud+1                  ; pas de HUD noté (affichage, cf. TakeSnapshot)
     clr.b   hle_xedge_n                ; morceaux au bord haut / gauche (affichage)
     clr.b   ZP+$1A(a5)
@@ -116,7 +124,7 @@ hle_sprites:
     moveq   #$0E,d2
 .ltab:
     movea.l rt_slotptr+0(a6),a0
-    lea     $218(a0),a0
+    lea     $8218-$10000(a0),a0        ; (adresse signée, cf. rt_slotptr)
     move.b  (a0,d2.w),ZP+$18(a5)
     move.b  1(a0,d2.w),ZP+$19(a5)
     moveq   #$40,d2
@@ -228,6 +236,8 @@ hle_sprites:
     move.b  ZP+$09(a5),d1
     moveq   #0,d3
     move.b  ZP+$08(a5),d3              ; entrées libres (1-64) : saut dans la suite
+    move.b  d1,hle_free                ; (pour rt_wr_4014)
+    move.b  d3,hle_free+1
     mulu    #6,d3                      ; déroulée (6 octets par entrée)
     neg.w   d3
     lea     .lfle(pc),a0
@@ -480,7 +490,7 @@ hle_sprites:
     bcc.s   .lm3
     add.w   d5,d5
     movea.l rt_slotptr+0(a6),a3
-    lea     $226(a3),a3
+    lea     $8226-$10000(a3),a3
     adda.w  d5,a3
     bra.s   .lmp
 .lm3:
@@ -774,8 +784,7 @@ hle_sprites:
     and.b   rt_hleadr(a6),d3           ; fenêtre (bits 13-14) * 4
     lsr.b   #3,d3
     movea.l rt_slotptr(a6,d3.w),a3
-    andi.w  #$1FFF,d5
-    adda.w  d5,a3
+    adda.w  d5,a3                      ; (adresse signée)
     rts
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1056,3 +1065,465 @@ hle_chr47:
     tst.b   d2
     addq.w  #2,a2
     rts
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Changements de banque PRG (banque fixe) : pile de banques en $71+$70. Chaque
+;; appel d'une routine d'une autre banque passe par là (une douzaine par image).
+;; Retenue (X) conservée ; la pile 6502 n'est pas écrite (PHA / PLA équilibrés).
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; $F0A1 : banques Y / Y+1, notées dans la pile. Sortie : A, X, Y+1, N/Z de A.
+hle_bankpush:
+    subx.b  d7,d7
+    lea     ZP+$70(a5),a0
+    moveq   #0,d4
+    move.b  (a0),d4
+    addq.b  #1,d4
+    move.b  d4,(a0)
+    move.b  d2,1(a0,d4.w)
+    bsr.s   hle_setbanks
+    add.b   d7,d7
+    addq.w  #2,a2
+    tst.b   d0
+    rts
+
+;; $F0C4 : pareil que $F0B6, tous les registres et drapeaux conservés
+hle_bankpop_all:
+    move.w  sr,-(sp)
+    movem.l d1-d2,-(sp)
+    bsr.s   hle_popbanks
+    movem.l (sp)+,d1-d2
+    move.w  (sp)+,ccr
+    addq.w  #2,a2
+    rts
+
+;; $F0B6 : banques précédentes. Sortie : X = $70, Y = 2e banque.
+hle_bankpop:
+    subx.b  d7,d7
+    bsr.s   hle_popbanks
+    add.b   d7,d7
+    addq.w  #2,a2
+    rts
+
+hle_popbanks:
+    lea     ZP+$70(a5),a0
+    moveq   #0,d1
+    move.b  (a0),d1
+    subq.b  #1,d1
+    move.b  d1,(a0)
+    move.b  1(a0,d1.w),d2
+;; Banques d2 en $8000 et d2+1 en $A000 ; d2 += 1. Détruit d3, d4, d5, a0, a1.
+hle_setbanks:
+    cmpi.b  #15,d2
+    bcc.s   .lgen
+    tst.b   rt_prgswap(a6)
+    bne.s   .lgen
+    move.w  d2,d3
+    lsl.w   #4,d3
+    lea     hle_banktab(pc,d3.w),a0
+    move.l  (a0)+,rt_slotptr+0(a6)
+    move.l  (a0)+,rt_slotptr+4(a6)
+    move.w  (a0),d3
+    move.w  d3,rt_slotbank+0(a6)
+    move.w  d3,rt_prgreg0(a6)
+    addq.b  #1,d2
+    rts
+.lgen:
+    move.b  d2,d3
+    bsr     rt_wr_prg0
+    addq.b  #1,d2
+    move.b  d2,d3
+    bra     rt_wr_prg1
+hle_banktab:                           ; bases (rt_slotptr), numéros, 0
+HBANK   set     0
+    .rept   15
+    dc.l    prg_rom+(HBANK*8192)+$8000,prg_rom+((HBANK+1)*8192)+$6000
+    dc.w    (HBANK*256)+HBANK+1,0,0,0
+HBANK   set     HBANK+1
+    .endr
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; $C7CF (NMI) : tampon de mises à jour $0300 -> VRAM. Blocs : type (1 / 3 :
+;; horizontal, 2 / 4 : vertical, 0 : fin), adresse (bas, haut), puis pour 1 / 2 les
+;; octets jusqu'à $FF suivi d'un octet < 5 (sinon $FF est une donnée), pour 3 / 4
+;; un nombre et l'octet à répéter. Sortie : A = X = 0, $0300 = $26 = 0.
+;; Registres : a0 = lecture, a1 = écriture, a3 = fin de la nametable, d7 = pas,
+;; d1 = adresse PPU du bloc, d2 = son décalage dans nes_vram. (d6 = V conservé.)
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+hle_vflush:
+    lea     $300-$80(a5),a0
+.lblk:
+    moveq   #0,d3
+    move.b  (a0)+,d3
+    beq     .lend
+    cmpi.b  #4,d3
+    bhi     .lorig                     ; type inconnu : code d'origine
+    moveq   #$18,d5
+    and.b   ZP+$FF(a5),d5
+    moveq   #1,d7
+    btst    #0,d3
+    bne.s   .lh
+    addq.b  #4,d5                      ; vertical : adresse + 32
+    moveq   #32,d7
+.lh:
+    move.b  d5,rt_ppuctrl(a6)
+    moveq   #$3F,d1
+    and.b   1(a0),d1
+    lsl.w   #8,d1
+    move.b  (a0),d1
+    addq.l  #2,a0
+    move.w  d1,rt_t(a6)
+    move.w  d1,rt_v(a6)
+    move.w  d1,rt_vaddr(a6)
+    subq.b  #3,d3
+    bcc.s   .lrle
+    cmpi.w  #$2000,d1
+    bcs.s   .lslow
+    cmpi.w  #$3C00,d1
+    bcc.s   .lslow
+    move.w  d1,d4
+    bsr     rt_nt_offset
+    move.w  d4,d2
+    lea     nes_vram,a1
+    movea.l a1,a3
+    adda.w  d4,a1
+    ori.w   #$3FF,d4
+    lea     1(a3,d4.w),a3
+    moveq   #-1,d0
+.lf:
+    move.b  (a0)+,d3
+    cmp.b   d0,d3
+    beq.s   .lff
+.lfw:
+    cmpa.l  a3,a1
+    bcc.s   .lcross
+    move.b  d3,(a1)
+    adda.w  d7,a1
+    bra.s   .lf
+.lff:
+    cmpi.b  #5,(a0)
+    bcc.s   .lfw                       ; $FF : donnée
+    bsr.s   .lcommit
+    bra     .lblk
+.lcross:                               ; sortie de la nametable : le reste octet par octet
+    move.w  d3,-(sp)
+    bsr.s   .lcommit
+    move.w  (sp)+,d3
+    movea.l a0,a3
+    bra.s   .lsw
+.lslow:
+    movea.l a0,a3
+.lsl:
+    move.b  (a3)+,d3
+    cmpi.b  #$FF,d3
+    bne.s   .lsw
+    cmpi.b  #5,(a3)
+    bcs.s   .lsend
+.lsw:
+    bsr     rt_wr_2007
+    bra.s   .lsl
+.lrle:
+    move.b  (a0)+,d1                   ; nombre (0 : 256), octet
+    move.b  (a0)+,d0
+    movea.l a0,a3
+.lr1:
+    move.b  d0,d3
+    bsr     rt_wr_2007
+    subq.b  #1,d1
+    bne.s   .lr1
+.lsend:
+    movea.l a3,a0
+    bra     .lblk
+
+;; Fin d'un morceau écrit de d2 à a1 (exclu) : adresse PPU, blocs de 64 octets
+;; modifiés (TakeSnapshot), notés après l'écriture en une instruction
+.lcommit:
+    move.l  a1,d4
+    subi.l  #nes_vram,d4
+    move.w  d4,d5
+    sub.w   d2,d5
+    beq.s   .lcr
+    add.w   d1,d5
+    andi.w  #$3FFF,d5
+    move.w  d5,rt_vaddr(a6)
+    sub.w   d7,d4                      ; dernier octet
+    lsr.w   #6,d4
+    lsr.w   #6,d2
+    moveq   #-1,d3
+    lsl.l   d2,d3
+    moveq   #-2,d5
+    lsl.l   d4,d5
+    not.l   d5
+    and.l   d5,d3
+    or.l    d3,vram_dirty
+.lcr:
+    rts
+
+.lorig:
+    lea     $300-$80+1(a5),a1          ; Y = index du bloc
+    move.l  a0,d2
+    sub.l   a1,d2
+    jmp     LEC7D1
+
+.lend:
+    lea     $300-$80+1(a5),a1
+    move.l  a0,d2
+    sub.l   a1,d2                      ; Y
+    beq.s   .lnone
+    bclr    #7,rt_ppustatus(a6)        ; ($2002 lu, $2006 écrit)
+    sf      rt_ppuw(a6)
+    st      rt_vset(a6)
+    st      rt_pdirty(a6)
+.lnone:
+    moveq   #0,d0
+    moveq   #0,d1
+    move.b  d0,$300-$80(a5)
+    move.b  d0,ZP+$26(a5)
+    addq.w  #2,a2
+    rts
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; $E11F-$E208 (banque fixe) : bloc de décor de 4 x 4 tuiles, lu en ($02), vers le
+;; tampon de mises à jour ($0300 + $26) : $00 rangées de 4 tuiles à l'adresse
+;; $05:$06, puis l'octet d'attributs ; carte des obstacles ($0400) et numéro du bloc
+;; ($04) en $0600. Variables $00-$09 laissées comme le code d'origine ; suite en $E209.
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+HTAB            equ prg_rom+(15*8192)-$E000
+
+hle_block:
+    move.w  ZP+$02(a5),d5
+    rol.w   #8,d5
+    move.w  d5,d4
+    andi.w  #$1FFF,d4
+    cmpi.w  #$1FF0,d4
+    bhi     .lorig                     ; à cheval sur deux fenêtres
+    move.w  d5,d4
+    rol.w   #5,d4
+    andi.w  #$1C,d4
+    movea.l rt_winptr(a6,d4.w),a3
+    adda.w  d5,a3                      ; a3 = tuiles du bloc
+    lea     $480-$80(a5),a0
+    moveq   #15,d3
+.lcp:
+    move.b  (a3)+,(a0)+
+    dbra    d3,.lcp
+    lea     $480-$80(a5),a3
+    ;; --- rangées ---
+    lea     $300-$80(a5),a1
+    moveq   #0,d1
+    move.b  ZP+$26(a5),d1
+    adda.w  d1,a1                      ; fin du tampon
+    movea.l a3,a0
+    move.b  ZP+$05(a5),d2              ; adresse : haut, bas
+    move.b  ZP+$06(a5),d4
+    move.b  ZP+$00(a5),d3
+    cmpi.b  #$E0,ZP+$62(a5)
+    bcs.s   .lrow
+    lsr.b   #1,d3                      ; bas de la carte : 2 rangées
+.lrow:
+    move.b  #1,(a1)+
+    move.b  d4,(a1)+
+    move.b  d2,(a1)+
+    move.b  (a0)+,(a1)+
+    move.b  (a0)+,(a1)+
+    move.b  (a0)+,(a1)+
+    move.b  (a0)+,(a1)+
+    st      (a1)+
+    addq.b  #8,d1
+    addi.b  #$20,d4
+    subq.b  #1,d3
+    bne.s   .lrow
+    subi.b  #$20,d4
+    move.b  d4,ZP+$06(a5)
+    ;; --- obstacles : quarts du bloc dont la plus petite tuile non vide ne dépasse
+    ;; pas la limite du niveau ---
+    moveq   #0,d5
+    move.b  ZP+$59(a5),d5
+    lea     HTAB+$E223,a0
+    move.b  (a0,d5.w),d7               ; limite (0 : aucun obstacle)
+    moveq   #0,d0                      ; bits d'obstacle ($08)
+    moveq   #3,d5
+.lq:
+    lea     HTAB+$E21F,a0
+    moveq   #0,d3
+    move.b  (a0,d5.w),d3
+    lea     (a3,d3.w),a0
+    moveq   #-2,d3                     ; (minimum - 1 : une tuile vide devient $FF)
+    .macro  MINTILE ofs
+    move.b  \ofs(a0),d2
+    subq.b  #1,d2
+    cmp.b   d2,d3
+    bls.s   .mt\~
+    move.b  d2,d3
+.mt\~:
+    .endm
+    MINTILE 0
+    MINTILE 1
+    MINTILE 4
+    MINTILE 5
+    addq.b  #1,d3                      ; $09
+    tst.b   d7
+    beq.s   .lqn
+    cmp.b   d3,d7
+    bcs.s   .lqn
+    lea     HTAB+$E22A,a0
+    or.b    (a0,d5.w),d0
+.lqn:
+    dbra    d5,.lq
+    move.b  d0,ZP+$08(a5)
+    ;; --- case de la carte ---
+    move.b  ZP+$05(a5),d2
+    moveq   #3,d3
+    and.b   d2,d3
+    move.b  d3,d5                      ; d5 = haut & 3
+    add.b   d3,d3
+    moveq   #8,d7
+    and.b   d2,d7                      ; d7 = haut & 8
+    or.b    d7,d3
+    lsl.b   #3,d3
+    move.b  d3,ZP+$09(a5)
+    andi.b  #$80,d4
+    lsr.b   #4,d4                      ; d4 = (bas & $80) >> 4
+    or.b    d4,d3
+    or.b    ZP+$66(a5),d3
+    andi.w  #$FF,d3
+    lea     $400-$80(a5),a0
+    move.b  d0,(a0,d3.w)
+    lea     $600-$80(a5),a0
+    move.b  ZP+$04(a5),(a0,d3.w)
+    ;; --- attributs ---
+    lsl.b   #4,d5
+    or.b    d5,d4
+    or.b    ZP+$66(a5),d4
+    ori.b   #$C0,d4
+    move.b  d4,ZP+$00(a5)
+    ori.b   #$23,d7
+    move.b  d7,ZP+$01(a5)
+    moveq   #0,d5
+    move.b  ZP+$59(a5),d5
+    add.w   d5,d5
+    lea     HTAB+$E24A,a0
+    adda.w  d5,a0
+    move.b  1(a0),d5
+    move.b  d5,ZP+$03(a5)
+    lsl.w   #8,d5
+    move.b  (a0),d5
+    moveq   #0,d3
+    move.b  ZP+$04(a5),d3
+    add.w   d3,d5                      ; ($02),Y
+    move.w  d5,d3
+    rol.w   #5,d3
+    andi.w  #$1C,d3
+    movea.l rt_winptr(a6,d3.w),a0
+    move.b  (a0,d5.w),d3
+    move.b  d3,ZP+$02(a5)
+    move.b  #1,(a1)+
+    move.b  d4,(a1)+
+    move.b  d7,(a1)+
+    move.b  d3,(a1)+
+    st      (a1)+
+    addq.b  #5,d1
+    move.b  d1,ZP+$26(a5)
+    moveq   #-1,d0                     ; A = $FF, X = $26, Y = $01
+    moveq   #0,d2
+    move.b  d7,d2
+    jmp     LFE209
+.lorig:
+    moveq   #$0F,d2
+    jmp     LFE121
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; $8163 (banque 12) : tour des 6 pistes du pilote son, appelé 4 fois par image. En
+;; jeu ($76, $78 < 2) une seule des pistes de musique 0-3 avance à chaque appel
+;; ($0791 & 3) ; les bruitages (4 et 5) à tous. Seule la recherche des pistes à
+;; traiter est native : chacune est jouée par le code recompilé ($81FE).
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+hle_sound:
+    move.b  ZP+$46(a5),d0
+    cmp.b   $798-$80(a5),d0            ; pause / fondu : code d'origine
+    bne     .lorig
+    tst.b   $78F-$80(a5)
+    bne     .lorig
+    moveq   #0,d1
+    tst.b   ZP+$76(a5)
+    beq.s   .lnext
+    cmpi.b  #2,ZP+$78(a5)
+    bcc.s   .lnext
+    move.b  $791-$80(a5),d1
+    andi.b  #3,d1
+    move.b  d1,ZP+$E2(a5)
+    bsr.s   .lchan
+    cmpi.b  #3,d1
+    beq.s   .lsfx
+    moveq   #3,d3                      ; $E2 réécrit par le test des pistes suivantes
+    and.b   $791-$80(a5),d3
+    move.b  d3,ZP+$E2(a5)
+.lsfx:
+    moveq   #4,d1
+.lnext:
+    bsr.s   .lchan
+    addq.b  #1,d1
+    cmpi.b  #6,d1
+    bne.s   .lnext
+    move.b  $798-$80(a5),d0
+    bne.s   .lr
+    addq.b  #1,$791-$80(a5)
+.lr:
+    addq.w  #2,a2
+    rts
+;; Piste X, si elle joue (en pause : seulement le son $72)
+.lchan:
+    move.b  d1,ZP+$EC(a5)
+    lea     $686-$80(a5),a0
+    move.b  (a0,d1.w),d0
+    beq.s   .lcr
+    tst.b   $798-$80(a5)
+    beq.s   .lgo
+    cmpi.b  #$72,d0
+    bne.s   .lcr
+.lgo:
+    subq.w  #2,a2
+    jmp     LC81FE
+.lcr:
+    rts
+.lorig:
+    jmp     LC8165
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; $F102 (banque fixe) : un tour du pilote son, sauf si un autre est en cours ($55).
+;; Sur NES cela n'arrive presque jamais ; ici une IRQ peut tomber dans le tour du
+;; NMI. Son tour est alors dû (snd_owed) et joué juste après : la musique garde
+;; son tempo.
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+hle_sndtick:
+    tst.b   ZP+$55(a5)
+    beq.s   .lgo
+    .if ^^defined RT_JAGUAR
+    cmpi.b  #8,snd_owed                ; (deux images au plus)
+    bcc.s   .lr
+    addq.b  #1,snd_owed
+    .endif
+.lr:
+    addq.w  #2,a2
+    rts
+.lgo:
+    subq.w  #2,a2
+    jsr     LFF106
+    .if ^^defined RT_JAGUAR
+    move.w  sr,d3                      ; une IRQ peut aussi jouer les tours dus
+    move.w  #$2700,sr
+    tst.b   snd_owed
+    beq.s   .lnone
+    subq.b  #1,snd_owed
+    move.w  d3,sr
+    bra.s   .lgo
+.lnone:
+    move.w  d3,sr
+    bra.s   .lr
+    .else
+    bra.s   .lr
+    .endif

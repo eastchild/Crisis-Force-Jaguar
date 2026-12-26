@@ -44,12 +44,12 @@ The whole game runs from the original NES ROM.
 
 The game is playable from the title screen to the stages: options, the seven stages (each one
 started and played automatically for 40 seconds in the tests), the first boss played by hand.
-The two-player mode has not been tested yet. Automated runs of every stage in MAME show no
-error and no dropped frame: 60
-frames per second on an NTSC machine, 50 on a PAL machine (like a PAL NES, the game itself
-then runs slower). The Jaguar version slows down less often than the original cartridge
-(about 1 % of the frames, against 1.5 to 6.5 % for the NES in the same scenes). Testing is
-mostly done in MAME (headless, scripted), Virtual Jaguar and BigPEmu; the port has not been
+The two-player mode has not been tested with two controllers yet. Automated runs of every
+stage show no error: 60 frames per second on an NTSC machine, 50 on a PAL machine (like a PAL
+NES, the game itself then runs slower). In busy scenes on NTSC the game still slows down more
+than the original cartridge: 0 to 13 % of the game frames are lost depending on the stage
+(stage 3 is the worst); the music keeps its tempo. Testing is mostly done in jagrun
+(jaguar-tools), JagMCP and MAME (headless, scripted), Virtual Jaguar and BigPEmu; the port has not been
 tried on a real console yet.
 
 ### Controls
@@ -145,13 +145,13 @@ Le jeu complet tourne à partir de la ROM NES d'origine.
 
 Le jeu est jouable de l'écran titre aux niveaux : options, les sept niveaux (chacun lancé et
 joué automatiquement pendant 40 secondes dans les tests), le premier boss joué à la main. Le
-mode deux joueurs n'a pas encore été testé. Les parties automatiques de chaque niveau sous
-MAME ne montrent ni erreur ni
-image sautée : 60 images par seconde sur une machine NTSC, 50 sur une machine PAL (comme sur
-une NES PAL, le jeu lui-même va alors moins vite). La version Jaguar ralentit moins souvent
-que la cartouche d'origine (environ 1 % des images, contre 1,5 à 6,5 % pour la NES dans les
-mêmes scènes). Les tests se font surtout sous MAME (sans affichage, par scripts), Virtual
-Jaguar et BigPEmu ; le portage n'a pas encore été essayé sur une vraie console.
+mode deux joueurs n'a pas encore été testé avec deux manettes. Les parties automatiques de
+chaque niveau ne montrent aucune erreur : 60 images par seconde sur une machine NTSC, 50 sur
+une machine PAL (comme sur une NES PAL, le jeu lui-même va alors moins vite). Dans les scènes
+chargées en NTSC, le jeu ralentit encore plus que la cartouche d'origine : 0 à 13 % des images
+de jeu sont perdues selon le niveau (le niveau 3 est le pire) ; la musique garde son tempo.
+Les tests se font surtout avec jagrun (jaguar-tools), JagMCP et MAME (sans affichage, par
+scripts), Virtual Jaguar et BigPEmu ; le portage n'a pas encore été essayé sur une vraie console.
 
 ### Commandes
 

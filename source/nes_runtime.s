@@ -13,6 +13,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Décalages dans rt_vars (a6)
+;; Bases des 8 fenêtres de 8 Ko : adresse hôte = base + adresse 6502 signée sur 16 bits
+rt_winptr       equ -16         ; 4 longs : RAM $0000, $2000, $4000 (E/S : jamais lues ainsi), WRAM $6000
 rt_slotptr      equ 0           ; 4 longs : banque PRG vue en $8000/$A000/$C000/$E000
 rt_slotbank     equ 16          ; 4 octets : numéros de banque
 rt_iflag        equ 20          ; drapeau I du 6502 (non nul = IRQ masquée)
@@ -61,7 +63,8 @@ rt_hleptr       equ 104         ; .w ... adresse 6502 de ses données
 rt_hleadr       equ 106         ; .w ... dernière adresse convertie (.lhost)
 rt_hlejobj      equ 108         ; .w ... dernier objet dont les données continuent ailleurs (rt_hleptr)
 rt_hlekey       equ 110         ; .l + .w : banques et table du niveau de hle_mcache
-RT_VARS_SIZE    equ 116
+rt_ringwr       equ 116         ; .w position d'écriture dans dsp_ring (octets)
+RT_VARS_SIZE    equ 120
 
 ;; Codes d'erreur (rt_error)
 RTE_GEN         equ 2           ; instruction non traduite
@@ -81,6 +84,10 @@ rt_init:
 .clr:
     clr.w   (a0)+
     dbra    d0,.clr
+    move.l  #nes_ram,rt_winptr+0(a6)
+    move.l  #prg_rom,rt_winptr+4(a6)
+    move.l  #prg_rom,rt_winptr+8(a6)
+    move.l  #nes_wram-$6000,rt_winptr+12(a6)
     ;; RAM, WRAM, VRAM, OAM à zéro
     lea     nes_ram,a0
     move.w  #(2048/4)-1,d0
@@ -117,32 +124,37 @@ rt_init:
     rts
 
 ;; Écritures directes des registres PRG (générées pour STA $8000 / STA $A000) :
-;; un seul pointeur recalculé, par table
+;; un seul pointeur recalculé, par table. X (retenue) conservé.
 rt_wr_prg0:
     andi.w  #$1F,d3
     move.b  d3,rt_prgreg0(a6)
     tst.b   rt_prgswap(a6)
-    bne     rt_update_slots
+    bne.s   .lswap
     andi.w  #$0F,d3
     move.b  d3,rt_slotbank+0(a6)
-    add.w   d3,d3
-    add.w   d3,d3
+    rol.w   #2,d3
     move.l  rt_banktab(pc,d3.w),rt_slotptr+0(a6)
+    rts
+.lswap:
+    move.w  sr,-(sp)
+    bsr     rt_update_slots
+    move.w  (sp)+,ccr
     rts
 rt_wr_prg1:
     andi.w  #$1F,d3
     move.b  d3,rt_prgreg1(a6)
     andi.w  #$0F,d3
     move.b  d3,rt_slotbank+1(a6)
-    add.w   d3,d3
-    add.w   d3,d3
-    move.l  rt_banktab(pc,d3.w),rt_slotptr+4(a6)
+    rol.w   #2,d3
+    movea.l rt_banktab(pc,d3.w),a0
+    lea     -$2000(a0),a0
+    move.l  a0,rt_slotptr+4(a6)
     rts
-rt_banktab:
-    dc.l    prg_rom+(0*8192),prg_rom+(1*8192),prg_rom+(2*8192),prg_rom+(3*8192)
+rt_banktab:                            ; bases vues en $8000 (+ $8000 : adresse signée)
     dc.l    prg_rom+(4*8192),prg_rom+(5*8192),prg_rom+(6*8192),prg_rom+(7*8192)
     dc.l    prg_rom+(8*8192),prg_rom+(9*8192),prg_rom+(10*8192),prg_rom+(11*8192)
     dc.l    prg_rom+(12*8192),prg_rom+(13*8192),prg_rom+(14*8192),prg_rom+(15*8192)
+    dc.l    prg_rom+(16*8192),prg_rom+(17*8192),prg_rom+(18*8192),prg_rom+(19*8192)
 
 ;; Recalcule les pointeurs de banques PRG (VRC4 : $9008 bit 1 échange $8000/$C000)
 rt_update_slots:
@@ -163,9 +175,10 @@ rt_update_slots:
 .s1:
     move.b  d5,rt_slotbank+1(a6)
     move.b  #15,rt_slotbank+3(a6)
-    lea     prg_rom,a0
+    lea     prg_rom+$8000,a0           ; adresse signée : - $8000 - fenêtre * $2000
     moveq   #3,d4
     lea     rt_slotbank(a6),a1
+    move.l  a3,-(sp)
     lea     rt_slotptr(a6),a3
 .s2:
     moveq   #0,d5
@@ -174,7 +187,9 @@ rt_update_slots:
     lsr.l   #3,d5                       ; banque * 8192
     add.l   a0,d5
     move.l  d5,(a3)+
+    lea     -$2000(a0),a0
     dbra    d4,.s2
+    movea.l (sp)+,a3
     rts
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -215,14 +230,10 @@ rt_rd_ind:
     move.b  (a4,d4.w),d3
     rts
 .rom:
-    move.w  d4,d5
-    rol.w   #3,d5
-    andi.w  #3,d5
-    add.w   d5,d5
-    add.w   d5,d5
-    movea.l rt_slotptr(a6,d5.w),a0
-    andi.w  #$1FFF,d4
-    move.b  (a0,d4.w),d3
+    rol.w   #5,d4
+    andi.w  #$1C,d4                    ; fenêtre * 4
+    movea.l rt_winptr(a6,d4.w),a0
+    move.b  (a0,a1.w),d3
     rts
 .apu:
     cmpi.w  #$4016,d4
@@ -386,8 +397,7 @@ rt_wr_2000:
     andi.w  #$F3FF,d4
     moveq   #3,d5
     and.b   d3,d5
-    lsl.w   #8,d5
-    lsl.w   #2,d5
+    ror.w   #6,d5                      ; << 10 (X conservé, comme rt_wr_2001 à 2006)
     or.w    d5,d4
     move.w  d4,rt_t(a6)
     rts
@@ -421,7 +431,8 @@ rt_wr_2005:
     andi.w  #$FFE0,d4                  ; X grossier = valeur >> 3
     moveq   #0,d5
     move.b  d3,d5
-    lsr.w   #3,d5
+    andi.w  #$F8,d5
+    ror.w   #3,d5
     or.w    d5,d4
     move.w  d4,rt_t(a6)
     st      rt_ppuw(a6)
@@ -431,13 +442,12 @@ rt_wr_2005:
     andi.w  #$8C1F,d4                  ; Y fin (bits 12-14), Y grossier (5-9)
     moveq   #7,d5
     and.b   d3,d5
-    lsl.w   #8,d5
-    lsl.w   #4,d5
+    ror.w   #4,d5                      ; << 12
     or.w    d5,d4
     moveq   #0,d5
     move.b  d3,d5
     andi.w  #$F8,d5
-    lsl.w   #2,d5
+    rol.w   #2,d5
     or.w    d5,d4
     move.w  d4,rt_t(a6)
     sf      rt_ppuw(a6)
@@ -616,7 +626,6 @@ OAM_OFS set (OAM_OFS+$44)&$FF
     lea     16(a1),a1
     .endr
 .lcopied:
-    movem.l (sp)+,d0-d2/d6
     move.w  hle_hud,oam_hud            ; entrées du HUD de cette page (TakeSnapshot)
     ;; Objets que le jeu fait clignoter (une image sur deux, limite NES de 8
     ;; sprites par ligne) : leurs sprites (hle_sprites, .lextra) occupent les
@@ -625,7 +634,53 @@ OAM_OFS set (OAM_OFS+$44)&$FF
     ;; boss) disparaissaient tant que la phase restait la mauvaise.
     ;; Puis, dans les entrées encore cachées, les morceaux au bord haut /
     ;; gauche (hle_xedge).
+    ;; Les entrées cachées sont connues (hle_free : première, nombre, pas $44) : les
+    ;; sprites ajoutés suivent ceux du jeu dans son ordre, sans recherche.
     lea     nes_oam,a1
+    tst.b   hle_order
+    bne     .lsearch
+    moveq   #0,d4
+    move.b  hle_free+1,d4
+    beq.s   .lplaced
+    moveq   #0,d3
+    move.b  hle_free,d3
+    moveq   #$44,d6
+    moveq   #0,d5
+    move.b  hle_xoam_n,d5
+    beq.s   .lpe
+    lea     hle_xoam,a0
+    moveq   #0,d2                      ; position k*$44
+.lpx:
+    cmpi.b  #$EF,(a1,d3.w)
+    bcs.s   .lpx1                      ; (occupée depuis par une autre routine)
+    move.l  (a0,d2.w),(a1,d3.w)
+    add.b   d6,d2
+    subq.w  #1,d5
+.lpx1:
+    add.b   d6,d3
+    subq.w  #1,d4
+    beq.s   .lplaced
+    tst.w   d5
+    bne.s   .lpx
+.lpe:
+    move.b  hle_xedge_n,d5
+    beq.s   .lplaced
+    lea     hle_xedge,a0
+.lpe1:
+    cmpi.b  #$EF,(a1,d3.w)
+    bcs.s   .lpe2
+    move.l  (a0)+,(a1,d3.w)
+    subq.w  #1,d5
+    beq.s   .lplaced
+.lpe2:
+    add.b   d6,d3
+    subq.w  #1,d4
+    bne.s   .lpe1
+.lplaced:
+    movem.l (sp)+,d0-d2/d6
+    rts
+.lsearch:
+    movem.l (sp)+,d0-d2/d6
     moveq   #63,d4                     ; entrées de l'OAM
     moveq   #0,d5
     move.b  hle_xoam_n,d5              ; sprites supplémentaires
@@ -688,9 +743,8 @@ rt_wr_apu:
     move.b  d3,d5
     move.w  sr,-(sp)
     move.w  #$2700,sr                  ; NMI et IRQ imbriquée écrivent dans le même anneau
-    move.l  dsp_ring_wr,d4
-    andi.w  #63,d4
-    lsl.w   #2,d4
+    moveq   #0,d4                      ; position gardée en DRAM : la RAM du DSP est lente
+    move.w  rt_ringwr(a6),d4
     lea     dsp_ring,a0
     ;; Une écriture du 68000 en RAM DSP peut se perdre quand le bus est chargé
     ;; (mesuré sur console, jagrun --audit) : relue, et refaite si besoin
@@ -699,9 +753,10 @@ rt_wr_apu:
     move.l  (a0,d4.w),d3
     cmp.l   d3,d5
     bne.s   .lent
-    move.l  dsp_ring_wr,d4
-    addq.l  #1,d4
-    andi.l  #63,d4
+    addq.w  #4,d4
+    andi.w  #63*4,d4
+    move.w  d4,rt_ringwr(a6)
+    lsr.w   #2,d4
 .lidx:
     move.l  d4,dsp_ring_wr
     move.l  dsp_ring_wr,d3
@@ -945,6 +1000,12 @@ rt_nmi:
     movem.l d0-d7/a0-a6,-(sp)
     move.w  sr,-(sp)
     lea     rt_vars,a6
+    bsr.s   rt_nmi_body
+    move.w  (sp)+,ccr
+    movem.l (sp)+,d0-d7/a0-a6
+    rts
+;; Sans sauvegarde des registres (jag_int les a déjà empilés) : a2, a4-a6 valides
+rt_nmi_body:
     ;; X/Y propres (octet haut à 0) : l'interruption a pu tomber dans du
     ;; code 68000 du runtime (effets de trame de l'IRQ...) qui les utilise
     andi.w  #$FF,d1
@@ -959,21 +1020,24 @@ rt_nmi:
     subq.b  #1,rt_innmi(a6)
     move.b  (sp)+,rt_iflag(a6)
     move.b  (sp)+,rt_ip(a6)
-    move.w  (sp)+,ccr
-    movem.l (sp)+,d0-d7/a0-a6
     rts
 
 ;; Appel du gestionnaire IRQ 6502 (si I = 0, sinon mise en attente)
+;; Registres pas conservés (jag_int les a déjà empilés) : a2, a4-a6 valides
 rt_irq:
-    tst.b   rt_iflag+rt_vars
-    beq.s   rt_run_irq_save
-    st      rt_irqpend+rt_vars
+    tst.b   rt_iflag(a6)
+    beq.s   rt_irq_body
+    st      rt_irqpend(a6)
     rts
-rt_run_irq_save:
 rt_run_irq:
     movem.l d0-d7/a0-a6,-(sp)
     move.w  sr,-(sp)
     lea     rt_vars,a6
+    bsr.s   rt_irq_body
+    move.w  (sp)+,ccr
+    movem.l (sp)+,d0-d7/a0-a6
+    rts
+rt_irq_body:
     .if ^^defined RT_JAGUAR
     jsr     jag_raster_pre             ; état PPU en début d'image (effets de trame)
     .endif
@@ -998,14 +1062,10 @@ rt_run_irq:
     beq.s   .lnopend
     sf      rt_irqpend(a6)
     move.b  (sp)+,rt_ip(a6)
-    move.w  (sp)+,ccr
-    movem.l (sp)+,d0-d7/a0-a6
-    bra     rt_run_irq
+    bra     rt_irq_body
 .lnopend:
     .endif
     move.b  (sp)+,rt_ip(a6)
-    move.w  (sp)+,ccr
-    movem.l (sp)+,d0-d7/a0-a6
     rts
 
 ;; Changement de configuration de l'IRQ VRC4 (programmation de la ligne
@@ -1205,6 +1265,7 @@ chr_rom:
 
     .bss
     .long
+                ds.l    4              ; rt_winptr
 rt_vars:        ds.b    RT_VARS_SIZE
     ;; Alignements obligatoires : le GPU recopie VRAM et OAM par mots longs
     ;; (load/store 32 bits, bits bas de l'adresse ignorés), WRAM idem par sécurité
@@ -1221,6 +1282,8 @@ hle_order:      ds.b    2              ; OAM à afficher dans l'ordre du dessin 
 hle_xoam:       ds.b    256            ; sprites des objets que le jeu fait clignoter (hle_sprites)
     .long
 hle_mcache:     ds.l    512            ; par métasprite (hle_sprites) : adresse des données (0 = à chercher), dy maximal (.w)
+snd_owed:       ds.b    2              ; tours du pilote son sautés, à rendre (hle_sndtick)
+hle_free:       ds.b    2              ; entrées cachées de la page OAM construite (première, nombre)
 hle_hud:        ds.b    2              ; entrées du HUD dans la page OAM construite (départ, nombre)
 oam_hud:        ds.b    2              ; idem pour l'OAM copiée par $4014
 vram_dirty:     ds.l    1              ; blocs de 64 octets de nes_vram (0-$7FF) écrits

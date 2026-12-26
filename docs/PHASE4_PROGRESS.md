@@ -82,7 +82,7 @@ Outils : profileur statistique dans MAME (coroutine Lua, PC du 68000 et du GPU �
 ### Builds à tester
 
 - `dist/CrisisForce.j64` : version normale.
-- `dist/CrisisForce_perfhud.j64` (`python build.py --perfhud`) : la couleur de fond, visible dans les bordures et le fond NES, devient **rouge** sur une image NES en retard (le 68000 n'a pas fini), **orange** sur une image sautée (le GPU n'a pas fini), et reste noire sinon.
+- `dist/CrisisForce_perfhud.j64` (`python build.py --perfhud`) : la couleur de fond, visible dans les bordures et le fond NES, devient **rouge** sur une image de jeu perdue (le 68000 n'a pas fini à temps), **orange** sur une image sautée (le GPU n'a pas fini), et reste noire sinon.
 
 ## Deuxième retour : comparaison avec la Famicom
 
@@ -663,11 +663,46 @@ La NES a 5 voies : 2 carrés, triangle, bruit, DMC. Sur Jaguar, le DSP mélange 
 
 **Vérifications :** `tools/sound_test.py` (15 musiques : écritures identiques avec et sans bruitages) ; vrai code DSP dans `jrisc` : volume moyen des carrés 1,31 (musique) + 2,02 (bruitages) = 3,33 ensemble, contre 2,92 avant ; son de `jagrun` (niveau 1) sans saturation, crête à 31 % ; `recomp_test` et `jagrun_stages` sans erreur.
 
+## Vingt-cinquième retour : moins de ralentissements en jeu
+
+**Constat :** les mesures précédentes comptaient surtout l'écran titre. En jeu, en NTSC, un quart à un tiers des images de jeu étaient perdues. La NES, elle, ne ralentit presque pas dans les mêmes scènes (py65, 1200 images : niveau 3 aucune, niveau 2 environ 16).
+
+Images de jeu sur 600 champs (jagrun NTSC, pilote automatique, champs 600 à 1200, les plus chargés) :
+
+| Niveau | Avant | Après |
+|---|---|---|
+| 1 | 415 | 600 |
+| 2 | 383 | 565 |
+| 3 | 379 | 522 |
+| 4 | 510 | 586 |
+| 5 | 448 | 570 |
+| 6 | 410 | 572 |
+| 7 | 421 | 585 |
+
+**1. Moins d'accès mémoire du 68000.** Un accès coûte environ 16 cycles système, deux fois le minimum : le bus est partagé avec le GPU, le blitter et l'OP. Le nombre de mots lus et écrits compte donc plus que le nombre d'instructions.
+
+- `recomp6502.py` : indicateurs (surtout la retenue) gardés dans un registre, bases de tableaux partagées, lectures `(zp),Y` directes, branches courtes.
+- Nouvelles routines natives (`nes_hle.s`) : banques (`hle_bankpush`, `hle_bankpop`), tampon VRAM (`hle_vflush`), blocs de décor (`hle_block`), tour des pistes du son (`hle_sound`), manettes.
+- `main.s` : interruptions allégées, objets de la liste qui étaient écrits deux fois.
+
+**2. NMI en retard au lieu d'une image perdue** (`jag_int`, `RunNmi`). Un pas de jeu un peu trop long faisait perdre tout le champ suivant (NMI abrégé, son seul). En jeu (`$78` < 2), la VBL demande maintenant un NMI (`nmi_pend`), qui part dès que le précédent a fini, jusqu'à `NMI_LATE_MAX` lignes après la VBL. Plus tard, ses IRQ ne finiraient pas dans l'image : l'image de jeu est perdue et `SoundField` joue ses 4 tours du pilote son. Les autres scènes (introduction, menus) gardent le NMI imbriqué de la NES.
+
+**3. Tempo de la musique.** Une IRQ qui tombait pendant un tour du pilote son sautait le sien (`$55`) : la musique perdait 9 % de ses tours au niveau 3. Ils sont maintenant rendus (`snd_owed`, `hle_sndtick`) : 2400 tours sur 2400 en 600 champs.
+
+**Pièges rencontrés :**
+
+- un NMI complet lancé pendant un tour du pilote son corrompt le pilote (le jeu y lance des bruitages), puis fige le jeu : d'où `snd_busy` et le départ à la sortie de `jag_int` ;
+- si `$75` (rang de l'IRQ dans l'image) dépasse 2, la chaîne d'IRQ ne s'arrête plus : `RunNmi` la remet à zéro.
+
+`stat_lag` compte maintenant les images de jeu perdues, et `stat_nmi` les NMI complets seulement. Le fond rouge de `--perfhud` signale une image perdue.
+
+**Vérifications :** `recomp_test` à 0 échec (niveaux 1 à 7, `--2p`, `--options`, `--interp`) ; `sound_test` à 0 écart ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège ; 3600 champs par niveau et une partie à deux joueurs lancée du menu sans erreur ; captures de champs consécutifs en scène chargée (décor et HUD stables) ; JagMCP (PAL) : niveau 5, aucune image de jeu perdue une fois la partie lancée (600 champs, avant les scènes les plus chargées) ; niveau 3, 32 perdues sur 900 champs en scène chargée (3,6 %), aucune image sautée par le GPU.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
 2. **Matériel réel** (cartouche flash ou Skunkboard).
 3. **Mode 2 joueurs** avec deux manettes.
-4. **Retard restant** (≈ 1 % des images) : pointes de travail du jeu lui-même ; pistes : `hle_sprites` (≈ 10 %), code recompilé.
+4. **Retard restant en NTSC** (0 à 13 % des images de jeu dans les scènes chargées, niveau 3 au pire) ; pistes : construire la liste d'objets sur le GPU (≈ 7 % d'un champ, le GPU est libre plus de la moitié du temps), `hle_sprites`, copie de l'OAM.
 
-*Document mis à jour : 2026-12-25*
+*Document mis à jour : 2026-12-26*

@@ -37,6 +37,7 @@ import json
 import rom_patches
 import rom_path
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -71,6 +72,13 @@ HLE = {
     (15, 0xEF06): 'hle_irqset',     # période de l'IRQ VRC4
     (14, 0xC9D2): 'hle_vfill',      # remplissage de la VRAM
     (15, 0xEC4C): 'hle_pads',       # lecture des manettes
+    (15, 0xF0A1): 'hle_bankpush',   # changements de banque PRG
+    (15, 0xF0B6): 'hle_bankpop',
+    (15, 0xF0C4): 'hle_bankpop_all',
+    (14, 0xC7CF): 'hle_vflush',     # tampon de mises à jour -> VRAM
+    (15, 0xE11F): 'hle_block',      # bloc de décor 4 x 4 -> tampon
+    (15, 0xF102): 'hle_sndtick',    # un tour du pilote son
+    (12, 0x8163): 'hle_sound',      # pilote son : tour des pistes
     (15, 0xEAE7): 'hle_idle',       # boucle principale : stop jusqu'à l'interruption
 }
 
@@ -616,6 +624,8 @@ class Recompiler:
                 ins = self.insns[k]
                 if ins.mn == 'RTS' and self.rts_returns.get(k) is not None:
                     oa, ob = set(), set(ALLF)
+                elif ins.mn == 'RTI':
+                    oa, ob = set(), set()           # P restauré par l'enrobage (rt_nmi / rt_irq)
                 elif ins.succ is None:
                     oa, ob = set(ALLF), set(ALLF)
                 elif not simple(ins):
@@ -638,7 +648,7 @@ class Recompiler:
         # 2. Vivacité réelle : RTS -> union des points de retour
         live_in = {k: set() for k in self.insns}
         for ins in self.insns.values():
-            ins.live_out = set(ALLF) if ins.succ is None else set()
+            ins.live_out = set(ALLF) if ins.succ is None and ins.mn != 'RTI' else set()
         changed = True
         while changed:
             changed = False
@@ -648,6 +658,8 @@ class Recompiler:
                     out = set()
                     for r in self.rts_returns[k]:
                         out |= live_in[r]
+                elif ins.mn == 'RTI':
+                    out = set()
                 elif ins.succ is None:
                     out = set(ALLF)
                 elif not simple(ins):
@@ -690,6 +702,7 @@ class CState:
         self.cx = 'pos'         # X du 68000 : 'pos' = C, 'neg' = !C, None = invalide
         self.cc = None          # C du 68000 : 'pos', 'neg' ou None
         self.ck = None          # retenue connue à la compilation (0/1) ou None
+        self.a0 = None          # base gardée dans a0 pour les accès indexés : (espace, décalage)
 
 
 class Gen:
@@ -698,9 +711,19 @@ class Gen:
         self.out = []
         self.st = CState()
         self.uid = 0
+        self.ins = None         # instruction en cours
+        self.cycles = 0         # cycles 6502 d'IRQ pas encore ajoutés à a3
+        self.merged = set()     # décalages déjà faits avec le premier de la suite
 
     def emit(self, s):
         self.out.append('    ' + s)
+        if s.endswith(',a0') or s.startswith(('jsr', 'jmp')):
+            self.st.a0 = None
+
+    def flush_cycles(self):
+        if self.cycles:
+            self.emit(f'lea     {self.cycles}(a3),a3')      # temps 6502 en IRQ (sans toucher au CCR)
+            self.cycles = 0
 
     def new_label(self):
         self.uid += 1
@@ -711,18 +734,6 @@ class Gen:
         st = self.st
         return st.ck is not None or st.cx is not None or st.cc is not None
 
-    def need_save(self, live, clobbers):
-        """Faut-il sauvegarder le CCR autour d'une séquence qui écrase `clobbers` ?"""
-        st = self.st
-        if 'C' in live and st.ck is None:
-            if 'X' in clobbers and st.cx is not None:
-                return True
-            if 'C68' in clobbers and st.cx is None and st.cc is not None:
-                return True
-        if 'NZ' in clobbers and (live & NZ) and st.nz:
-            return True
-        return False
-
     def clobbered(self, clobbers):
         st = self.st
         if 'X' in clobbers:
@@ -730,32 +741,54 @@ class Gen:
         if 'C68' in clobbers:
             st.cc = None
         if 'NZ' in clobbers:
-            st.nz, st.nz_reg = False, None
+            st.nz = False       # nz_reg reste valable : tout changement de registre refait N/Z
 
     def wrap(self, live, clobbers, body):
-        """Exécute body() en préservant les drapeaux vivants écrasés"""
-        if self.need_save(live, clobbers):
+        """Exécute body() en préservant les drapeaux vivants écrasés : retenue de X mise de
+        côté dans d7, N/Z refaits plus tard depuis leur registre (nz_restore), sinon CCR empilé"""
+        st = self.st
+        carry = 'C' in live and st.ck is None
+        lost_nz = 'NZ' in clobbers and (live & NZ) and st.nz and st.nz_reg is None
+        lost_c = carry and 'C68' in clobbers and st.cx is None and st.cc is not None
+        if lost_nz or lost_c:
             self.emit('move.w  sr,-(sp)')
             body()
             self.emit('move.w  (sp)+,ccr')
-        else:
-            body()
-            self.clobbered(clobbers)
+            return
+        park = carry and 'X' in clobbers and st.cx is not None
+        if park:
+            self.emit('subx.b  d7,d7')
+        body()
+        cx = st.cx
+        self.clobbered(clobbers)
+        if park:
+            self.emit('add.b   d7,d7')
+            st.cx, st.nz, st.cc = cx, False, None
 
     def ccr_table(self, tab):
         """CCR <- table[CCR & $1F] (conversion de retenue sans toucher N/Z/V)"""
         e = self.emit
         e('move.w  sr,d4')
         e('andi.w  #$1F,d4')
-        e(f'lea     {tab},a0')
-        e('move.b  (a0,d4.w),d4')
+        e(f'lea     {tab},a1')
+        e('move.b  (a1,d4.w),d4')
         e('move.w  d4,ccr')
 
-    def carry_to_x(self):
+    def set_x(self, c, keep_nz):
+        """X = c (constante) ; N/Z gardés si keep_nz et s'ils ne sont dans aucun registre"""
+        st = self.st
+        if keep_nz and st.nz and st.nz_reg is None:
+            self.emit('ori.b   #$10,ccr' if c else 'andi.b  #$EF,ccr')
+        else:
+            self.emit(f'moveq   #{-c},d4')
+            self.emit('add.b   d4,d4')
+            st.nz = False
+
+    def carry_to_x(self, keep_nz=True):
         """Retenue -> X canonique (X = C)"""
         st = self.st
         if st.ck is not None:
-            self.emit('ori.b   #$10,ccr' if st.ck else 'andi.b  #$EF,ccr')
+            self.set_x(st.ck, keep_nz)
             st.ck, st.cx = None, 'pos'
             st.cc = None
         elif st.cx == 'pos':
@@ -784,7 +817,7 @@ class Gen:
     def canonicalize(self, live):
         """Forme canonique des drapeaux vivants : C dans X, N/Z dans le CCR"""
         if 'C' in live:
-            self.carry_to_x()
+            self.carry_to_x(bool(live & NZ))
         if live & NZ:
             self.nz_restore()
 
@@ -811,12 +844,12 @@ class Gen:
                 return [], f'{a - RAM_BIAS}(a5)'
             if a - RAM_BIAS <= 127:
                 return [], f'{a - RAM_BIAS}(a5,{r}.w)'
-            return [f'lea     {a - RAM_BIAS}(a5),a0'], f'(a0,{r}.w)'
+            return self.indexed(ins, r)
         if 0x6000 <= addr < 0x8000:
             o = addr - 0x6000
             if r is None:
                 return [], f'{o}(a4)'
-            return [f'lea     {o}(a4),a0'], f'(a0,{r}.w)'
+            return self.indexed(ins, r)
         if addr >= 0x8000 and not write:
             o = addr & 0x1FFF
             tb = self.rc.bank_for(ins.bank, ins.pc, addr)
@@ -824,8 +857,9 @@ class Gen:
                 base = f'prg_rom+{tb * 8192 + o}'
                 if r is None:
                     return [], base
-                return [f'lea     {base},a0'], f'(a0,{r}.w)'
+                return self.indexed(ins, r)
             s = slot_of(addr)
+            o = s8(addr >> 8) * 256 + (addr & 0xFF)      # adresse signée (rt_slotptr)
             pre = [f'movea.l rt_slotptr+{s * 4}(a6),a0']
             if r is None:
                 return pre, f'{o}(a0)'
@@ -833,14 +867,61 @@ class Gen:
             return pre, f'(a0,{r}.w)'
         return None
 
+    def space(self, ins):
+        """Accès indexé qui demande une base dans a0 : (espace, décalage), ou None"""
+        if ins.mode not in ('abx', 'aby'):
+            return None
+        a = ins.operand
+        if a < 0x2000:
+            a &= 0x7FF
+            return ('a5', a - RAM_BIAS) if a - RAM_BIAS > 127 else None
+        if 0x6000 <= a < 0x8000:
+            return ('a4', a - 0x6000)
+        if a >= 0x8000:
+            tb = self.rc.bank_for(ins.bank, ins.pc, a)
+            if tb is not None:
+                return ('rom', tb * 8192 + (a & 0x1FFF))
+        return None
+
+    def indexed(self, ins, r):
+        """a0 = base d'un accès indexé. Elle sert aussi aux accès suivants du bloc qui sont à
+        moins de 256 octets (déplacement 8 bits) : un seul lea pour plusieurs tableaux"""
+        sp, o = self.space(ins)
+        st = self.st
+        if st.a0 is not None and st.a0[0] == sp and -128 <= o - st.a0[1] <= 127:
+            d = o - st.a0[1]
+            return [], f'{d}(a0,{r}.w)' if d else f'(a0,{r}.w)'
+        lo = hi = o
+        n = ins
+        while True:
+            n = self.rc.insns.get((n.bank, (n.pc + n.len) & 0xFFFF))
+            if n is None or n.label or n.mn in ('JSR', 'JMP', 'RTS', 'RTI', 'BRK') or n.mode in ('izx', 'izy'):
+                break
+            q = self.space(n)
+            if q is None:
+                continue
+            if q[0] != sp or max(hi, q[1]) - min(lo, q[1]) > 255:
+                break
+            lo, hi = min(lo, q[1]), max(hi, q[1])
+        base = o if hi - o <= 127 and o - lo <= 128 else lo + 128
+        ea = f'prg_rom+{base}' if sp == 'rom' else f'{base}({sp})'
+        self.emit(f'lea     {ea},a0')
+        st.a0 = (sp, base)
+        d = o - base
+        return [], f'{d}(a0,{r}.w)' if d else f'(a0,{r}.w)'
+
     def ind_addr(self, ins):
         """Adresse effective (zp),Y ou (zp,X) -> a1 (sans toucher X du 68000)"""
         z = ins.operand
         e = self.emit
         if ins.mode == 'izy':
-            e(f'move.b  {((z + 1) & 0xFF) - RAM_BIAS}(a5),-(sp)')
-            e('move.w  (sp)+,d3')
-            e(f'move.b  {z - RAM_BIAS}(a5),d3')
+            if z & 1:
+                e(f'move.b  {((z + 1) & 0xFF) - RAM_BIAS}(a5),-(sp)')
+                e('move.w  (sp)+,d3')
+                e(f'move.b  {z - RAM_BIAS}(a5),d3')
+            else:
+                e(f'move.w  {z - RAM_BIAS}(a5),d3')         # octet bas, octet haut
+                e('rol.w   #8,d3')
             e('movea.w d3,a1')
             e('adda.w  d2,a1')
         else:
@@ -869,28 +950,51 @@ class Gen:
             e('jsr     rt_rd_ind')
         self.rc.io_reads.add((m, v))
 
-    def operand_to(self, ins, dst, live, want_nz=False):
+    def x_safe(self, ins, write):
+        """Accès lent dont la routine (nes_runtime.s) ne touche pas X"""
+        if ins.mode != 'abs':
+            return False
+        v = ins.operand
+        if not write:
+            return v == 0x2002
+        if self.timed(ins, v):
+            return False
+        return v in (0x2000, 0x2001, 0x2003, 0x2005, 0x2006) or 0x8000 <= v < 0x9000 or 0xA000 <= v < 0xF000
+
+    def operand_to(self, ins, dst, live):
         """
-        Charge l'opérande dans dst. Pour l'accès lent (E/S, indirect), les drapeaux
-        vivants sont préservés ; si want_nz, N/Z reflètent ensuite la valeur chargée.
+        Charge l'opérande dans dst. live : drapeaux à préserver (ceux que l'instruction ne
+        redéfinit pas). -> True si N/Z reflètent la valeur chargée.
         """
         r = self.ea(ins)
         if r is not None:
             pre, ea = r
             for p in pre:
                 self.emit(p)
-            self.emit(f'move.b  {ea},{dst}')
+            m = re.match(r'#\$(..)$', ea)
+            if m and int(m[1], 16) < 128:
+                self.emit(f'moveq   #{int(m[1], 16)},{dst}')    # (octet haut de X / Y : 0)
+            else:
+                self.emit(f'move.b  {ea},{dst}')
             return True          # N/Z = valeur (move)
+        if ins.mode == 'izy' and (ins.bank, ins.pc) in self.rc.data_banks:
+            # Pointeur de données (lit la ROM dans les relevés) : adresse 6502 dans a1, base
+            # de sa fenêtre de 8 Ko (rt_winptr, adresse signée). Ne touche pas X.
+            self.ind_addr(ins)
+            for l in ('move.w  a1,d5', 'rol.w   #5,d5', 'andi.w  #$1C,d5',
+                      'movea.l rt_winptr(a6,d5.w),a0', f'move.b  (a0,a1.w),{dst}'):
+                self.emit(l)
+            return True
+        nz = [False]
+
         def body():
             self.read_slow(ins)
             if dst != 'd3':
                 self.emit(f'move.b  d3,{dst}')
-        saved = self.need_save(live, {'X', 'NZ', 'C68'})
-        self.wrap(live, {'X', 'NZ', 'C68'}, body)
-        if saved and want_nz:
-            self.emit(f'tst.b   {dst}')          # N/Z de la valeur, X (retenue) conservé
-            self.st.cc = None
-        return not saved or want_nz
+                nz[0] = True
+        n = len(self.out)
+        self.wrap(live, {'NZ', 'C68'} | (set() if self.x_safe(ins, False) else {'X'}), body)
+        return nz[0] and self.out[-1].split()[0] == 'move.b' and len(self.out) > n
 
     def src_operand(self, ins, live):
         """Opérande source pour add/sub/cmp/and/or : ea direct ou d3 après lecture lente"""
@@ -914,7 +1018,7 @@ class Gen:
             direct = self.ea_abs(ins, v, r, write=True)
         if direct is not None:
             pre, ea = direct
-            keep_nz = st.nz_reg == src and st.nz
+            keep_nz = st.nz_reg == src          # le move refait N/Z de src
             clob = {'C68'} | (set() if keep_nz else {'NZ'})
 
             def body():
@@ -923,7 +1027,7 @@ class Gen:
                 e(f'move.b  {src},{ea}')
             self.wrap(live, clob, body)
             if keep_nz:
-                st.nz, st.nz_reg = True, src
+                st.nz = True
             return
 
         def body_slow():
@@ -968,7 +1072,7 @@ class Gen:
                     e('andi.w  #$0F,d4')
                     e('moveq   #$1F,d5')
                     e(f'and.b   {src},d5')
-                    e('lsl.w   #4,d5')
+                    e('rol.w   #4,d5')             # (X conservé)
                 e('or.w    d5,d4')
                 e(f'move.w  d4,{reg}')
             elif m == 'abs' and v >= 0x8000:
@@ -980,21 +1084,24 @@ class Gen:
                 e(f'move.b  {src},d3')
                 e('jsr     rt_wr_ind')
             self.rc.io_writes.add((m, v))
-        self.wrap(live, {'X', 'NZ', 'C68'}, body_slow)
+        self.wrap(live, {'NZ', 'C68'} | (set() if self.x_safe(ins, True) else {'X'}), body_slow)
 
     def ppu_time(self, ins, v):
         """Écriture PPU / banque CHR d'un gestionnaire d'IRQ : instant NES (cycles 6502
         comptés dans a3) transmis au runtime (rt_ppu_time) pour placer la bande d'effet de trame"""
-        if f'{ins.bank}:{ins.pc:04X}' not in self.rc.irq_code or v is None:
+        if not self.timed(ins, v):
             return
-        if ins.mode == 'abs':
-            if not (v in (0x2000, 0x2005, 0x2006) or 0xB000 <= v < 0xF000):
-                return
-        elif not (ins.mode in ('abx', 'aby') and 0xB000 <= v and v + 0xFF < 0xF000):
-            return                                  # seules les banques CHR indexées
         horiz = ins.mode == 'abs' and v in (0x2000, 0x2005)
         self.emit(f'moveq   #{4 if horiz else 0},d4')       # défilement X : recopié au cycle 257
         self.emit('jsr     rt_ppu_time')
+
+    def timed(self, ins, v):
+        """Écriture à dater (ppu_time)"""
+        if f'{ins.bank}:{ins.pc:04X}' not in self.rc.irq_code or v is None:
+            return False
+        if ins.mode == 'abs':
+            return v in (0x2000, 0x2005, 0x2006) or 0xB000 <= v < 0xF000
+        return ins.mode in ('abx', 'aby') and 0xB000 <= v and v + 0xFF < 0xF000    # banques CHR indexées
 
     def irq_cycles(self, ins):
         """Cycles 6502 d'une instruction exécutée en IRQ (cf. tools/ppu_timing.py) :
@@ -1004,10 +1111,9 @@ class Gen:
             c += 1
         return c
 
-    def rmw(self, ins, op_line, in_place=None, table=False):
+    def rmw(self, ins, op_line, in_place=None):
         """Lecture-modification-écriture en mémoire directe : op_line agit sur d3
-        (in_place : instruction appliquée directement à la mémoire, ex. addq.b #1 ;
-        table : op_line charge a1 avec une table de 256 octets, résultat = table[valeur])"""
+        (in_place : instruction appliquée directement à la mémoire, ex. addq.b #1). -> ea"""
         m, v = ins.mode, ins.operand
         if m in ('abs', 'abx'):
             r = None if m == 'abs' else 'd1'
@@ -1019,15 +1125,9 @@ class Gen:
         pre, ea = direct
         for p in pre:
             self.emit(p)
-        if table:
-            self.emit('moveq   #0,d4')
-            self.emit(f'move.b  {ea},d4')
-            self.emit(op_line)
-            self.emit(f'move.b  (a1,d4.w),{ea}')
-            return
         if in_place:
             self.emit(f'{in_place},{ea}')
-            return
+            return ea
         self.emit(f'move.b  {ea},d3')
         self.emit(op_line)
         self.emit(f'move.b  d3,{ea}')
@@ -1060,7 +1160,9 @@ class Gen:
             if m == 'imm' and dst == 'd0':
                 e(f'moveq   #{s8(ins.operand)},d0')
             else:
-                self.operand_to(ins, dst, live, want_nz=True)
+                nz = self.operand_to(ins, dst, live - NZ)
+                st.nz, st.nz_reg, st.cc = nz, dst, None
+                return
             st.nz, st.nz_reg, st.cc = True, dst, None
             return
         if mn in ('STA', 'STX', 'STY'):
@@ -1093,9 +1195,12 @@ class Gen:
             op = 'addq' if mn in ('INX', 'INY') else 'subq'
             line = f'{op}.b  #1,{r}'
             if 'C' in live and st.ck is None and st.cx is not None:
-                # retenue dans X : table (move ne touche pas X ; N/Z du résultat)
-                e(f'lea     rt_{"inc" if op == "addq" else "dec"}_tab,a0')
-                e(f'move.b  (a0,{r}.w),{r}')
+                # retenue dans X : mise de côté ; N/Z refaits depuis le registre au besoin
+                e('subx.b  d4,d4')
+                e(line)
+                e('add.b   d4,d4')
+                st.nz, st.nz_reg, st.cc = False, r, None
+                return
             elif 'C' in live and st.ck is None and st.cc is not None:
                 self.keep_xvc_after(lambda: e(line))
             else:
@@ -1108,8 +1213,11 @@ class Gen:
             line = f'{op}.b  #1,d3'
             inplace = f'{op}.b  #1'
             if 'C' in live and st.ck is None and st.cx is not None:
-                # retenue dans X : table (moveq / move ne touchent pas X)
-                self.rmw(ins, f'lea     rt_{"inc" if op == "addq" else "dec"}_tab,a1', table=True)
+                e('subx.b  d4,d4')
+                ea = self.rmw(ins, line, inplace)
+                e('add.b   d4,d4')
+                if live & NZ:
+                    e(f'tst.b   {ea}')
             elif 'C' in live and st.ck is None and st.cc is not None:
                 self.keep_xvc_after(lambda: self.rmw(ins, line, inplace))
             else:
@@ -1120,18 +1228,28 @@ class Gen:
         if mn in ('AND', 'ORA', 'EOR'):
             op = {'AND': 'and', 'ORA': 'or', 'EOR': 'eor'}[mn]
             if op == 'eor':
-                self.operand_to(ins, 'd3', live | {'C'})
+                self.operand_to(ins, 'd3', live & {'C'})
                 src = 'd3'
             else:
-                src = self.src_operand(ins, live | {'C'})
+                src = self.src_operand(ins, live & {'C'})
             e(f'{op}.b   {src},d0')
             st.nz, st.nz_reg, st.cc = True, 'd0', None
             return
         if mn in ('CMP', 'CPX', 'CPY'):
             reg = {'CMP': 'd0', 'CPX': 'd1', 'CPY': 'd2'}[mn]
-            src = self.src_operand(ins, live)
+            if m == 'imm' and ins.operand == 0:
+                e(f'tst.b   {reg}')                 # comparaison à 0 : retenue toujours 1
+                st.nz, st.nz_reg, st.cx, st.cc, st.ck = True, reg, None, None, 1
+                return
+            src = self.src_operand(ins, set())
             nxt = self.rc.insns.get((ins.bank, (ins.pc + ins.len) & 0xFFFF))
-            if 'C' in live and not (nxt and nxt.mn in ('BCC', 'BCS') and not nxt.label):
+            if 'C' in live and m == 'imm' and not (nxt and nxt.mn in ('BCC', 'BCS') and not nxt.label):
+                # X = (n - 1 < registre) = retenue, puis N/Z (cmp ne touche pas X)
+                e(f'moveq   #{s8(ins.operand - 1)},d4')
+                e(f'sub.b   {reg},d4')
+                e(f'cmp.b   {src},{reg}')
+                st.cx = 'pos'
+            elif 'C' in live and not (nxt and nxt.mn in ('BCC', 'BCS') and not nxt.label):
                 # la retenue doit survivre : sub (X = C du 68000 = emprunt)
                 e(f'move.b  {reg},d4')
                 e(f'sub.b   {src},d4')
@@ -1143,7 +1261,7 @@ class Gen:
             st.cc, st.ck = 'neg', None
             return
         if mn == 'BIT':
-            self.operand_to(ins, 'd3', live | {'C'})
+            self.operand_to(ins, 'd3', live & {'C'})
             if 'V' in live:
                 e('btst    #6,d3')
                 e('sne     d6')
@@ -1173,9 +1291,17 @@ class Gen:
         if mn in ('ASL', 'LSR', 'ROL', 'ROR'):
             op = {'ASL': 'lsl', 'LSR': 'lsr', 'ROL': 'roxl', 'ROR': 'roxr'}[mn]
             if mn in ('ROL', 'ROR'):
-                self.carry_to_x()
+                self.carry_to_x(False)
             if m == 'acc':
-                e(f'{op}.b  #1,d0')
+                # suite du même décalage : une seule instruction
+                k, n = 1, ins
+                while k < 8:
+                    n = self.rc.insns.get((n.bank, (n.pc + 1) & 0xFFFF))
+                    if n is None or n.label or n.mn != mn or n.mode != 'acc':
+                        break
+                    self.merged.add((n.bank, n.pc))
+                    k += 1
+                e('add.b   d0,d0' if mn == 'ASL' and k == 1 else f'{op}.b  #{k},d0')
                 st.nz, st.nz_reg = True, 'd0'
                 st.cx, st.cc, st.ck = 'pos', 'pos', None
             else:
@@ -1201,8 +1327,10 @@ class Gen:
             self.wrap(live, {'X', 'NZ', 'C68'}, lambda: e('jsr     rt_cli'))
             return
         if mn == 'PHA':
-            keep_nz = st.nz_reg == 'd0' and st.nz
+            keep_nz = st.nz_reg == 'd0'
             self.wrap(live, {'C68'} | (set() if keep_nz else {'NZ'}), lambda: e('move.b  d0,-(a2)'))
+            if keep_nz:
+                st.nz = True
             return
         if mn == 'PLA':
             e('move.b  (a2)+,d0')
@@ -1233,7 +1361,6 @@ class Gen:
             e('rts')
             return
         if mn == 'RTI':
-            self.canonicalize(ALLF)
             e('jmp     rt_rti')
             return
         if mn == 'BRK':
@@ -1243,45 +1370,60 @@ class Gen:
 
     def gen_adc(self, ins, live):
         st, e = self.st, self.emit
-        if st.ck == 0:
-            src = self.src_operand(ins, live)
+        cc = 'pos'
+        if st.ck == 1 and ins.mode == 'imm' and ins.operand not in (0x7F, 0xFF):
+            e(f'add.b   #${ins.operand + 1:02X},d0')
+        elif st.ck == 0:
+            src = self.src_operand(ins, set())
             e(f'add.b   {src},d0')
         else:
-            self.operand_to(ins, 'd3', live | {'C'})
+            self.operand_to(ins, 'd3', {'C'})
             if st.ck == 1:
-                e('ori.b   #$14,ccr')         # X=1, Z=1
-                st.ck, st.cx = None, 'pos'
+                e('move.w  #$14,ccr')         # X=1, Z=1
             else:
-                self.carry_to_x()
-                if 'Z' in live:
-                    e('ori.b   #$04,ccr')
+                self.carry_to_x(False)
             e('addx.b  d3,d0')
-        if 'V' in live:
+            cc = self.addx_z(live)
+        if 'V' in live and cc:
             e('svs     d6')
         st.nz, st.nz_reg = True, 'd0'
-        st.cx, st.cc, st.ck = 'pos', 'pos', None
+        st.cx, st.cc, st.ck = 'pos', cc, None
+
+    def addx_z(self, live):
+        """Après addx / subx (Z seulement effacé par le 68000) : V puis N/Z du résultat.
+        -> 'pos' si C du 68000 est encore bon, sinon None (V déjà noté)"""
+        if 'Z' not in live or self.st.ck is not None:
+            return 'pos'
+        if 'V' in live:
+            self.emit('svs     d6')
+        self.emit('tst.b   d0')
+        return None
 
     def gen_sbc(self, ins, live):
         st, e = self.st, self.emit
-        if st.ck == 1:
-            src = self.src_operand(ins, live)
+        cx, cc = 'neg', 'pos'
+        if st.ck == 0 and ins.mode == 'imm' and ins.operand not in (0x7F, 0xFF):
+            e(f'sub.b   #${ins.operand + 1:02X},d0')
+        elif st.ck == 1:
+            src = self.src_operand(ins, set())
             e(f'sub.b   {src},d0')
         else:
-            self.operand_to(ins, 'd3', live | {'C'})
+            self.operand_to(ins, 'd3', {'C'})
             if st.ck == 0:
-                e('ori.b   #$14,ccr')         # emprunt X=1, Z=1
-                st.ck = None
+                e('move.w  #$14,ccr')         # emprunt X=1, Z=1
+                e('subx.b  d3,d0')
+            elif st.cx == 'neg':
+                e('subx.b  d3,d0')
             else:
-                if st.cx != 'neg':
-                    self.carry_to_x()
-                    e('eori.b  #$10,ccr')     # X = emprunt
-                if 'Z' in live:
-                    e('ori.b   #$04,ccr')
-            e('subx.b  d3,d0')
-        if 'V' in live:
+                self.carry_to_x(False)
+                e('not.b   d3')               # A + !M + C, comme le 6502
+                e('addx.b  d3,d0')
+                cx = 'pos'
+            cc = self.addx_z(live)
+        if 'V' in live and cc:
             e('svs     d6')
         st.nz, st.nz_reg = True, 'd0'
-        st.cx, st.cc, st.ck = 'neg', 'neg', None
+        st.cx, st.cc, st.ck = cx, cc and cx, None
 
     def target_label(self, ins, addr):
         tb = self.rc.bank_for(ins.bank, ins.pc, addr)
@@ -1314,13 +1456,17 @@ class Gen:
                 want_set = (mn == 'BCS') != (st.cc == 'neg')
                 lnot = self.new_label()
                 e(f'{"bcc" if want_set else "bcs"}.s   {lnot}')
-                e('ori.b   #$10,ccr' if mn == 'BCS' else 'andi.b  #$EF,ccr')
+                nz = st.nz
+                self.set_x(1 if mn == 'BCS' else 0, bool(live_after & NZ))
+                if live_after & NZ and not st.nz:
+                    e(f'tst.b   {st.nz_reg}')
+                st.nz = nz                      # suite (non pris) : N/Z intacts
                 e(f'bra.w   {tgt}')
                 e(f'{lnot}:')
                 st.ck, st.cx, st.cc = (0 if mn == 'BCS' else 1), None, None
                 return
             if 'C' in live_after:
-                self.carry_to_x()
+                self.carry_to_x(bool(live_after & NZ))
             self.canonicalize(live_after - {'C'})
             if st.cc is None:
                 if st.cx is None:
@@ -1523,6 +1669,50 @@ def live_in_of(rc, bank, pc, addr):
 Recompiler.live_in_of = lambda self, b, pc, a: live_in_of(self, b, pc, a)
 
 
+def size(l):
+    """Taille maximale (octets) d'une ligne de code générée"""
+    m = re.match(r'\s+(\S+)\s*([^;]*)', l)
+    if not m or m[1].startswith('.'):
+        return 0
+    op, args = m[1], [a for a in re.split(r',(?![^(]*\))', m[2].strip()) if a]
+    if op.startswith('dc.'):
+        return (4 if op == 'dc.l' else 2) * len(args)
+    if re.match(r'b[a-z][a-z]\.[sw]$', op):
+        return 2 if op[-1] == 's' else 4
+    n = 2
+    for a in args:
+        if a[0] == '#':
+            n += 4 if op.endswith('.l') else 2
+        elif not re.match(r'(d[0-7]|a[0-7]|sp|sr|ccr|-?\(\w+\)\+?)$', a):
+            n += 2 if '(' in a else 4
+    return n
+
+
+def shorten(lines):
+    """Sauts au plus court : bcc.w -> bcc.s, jmp -> bra, jsr -> bsr quand la cible est à portée
+    (distances majorées : raccourcir un saut ne peut que rapprocher les autres)"""
+    for _ in range(3):
+        pos, where, scope, a = [], {}, '', 0
+        for l in lines:
+            pos.append(a)
+            m = re.match(r'(\.?\w+):', l)
+            if m:
+                if m[1][0] != '.':
+                    scope = m[1]
+                where[m[1] if m[1][0] != '.' else scope + m[1]] = a
+            a += size(l)
+        for i, l in enumerate(lines):
+            m = re.match(r'    (b[a-z][a-z]\.w|jmp|jsr)\s+(L[0-9A-F]{5})$', l)
+            if not m or m[2] not in where:
+                continue
+            d = where[m[2]] - pos[i]
+            op = {'jmp': 'bra', 'jsr': 'bsr'}.get(m[1], m[1][:3])
+            if -120 <= d <= 120 and d != size(l):     # (déplacement 0 interdit en .s)
+                lines[i] = f'    {op}.s   {m[2]}'
+            elif abs(d) < 32000:
+                lines[i] = f'    {op}.w   {m[2]}'
+
+
 def generate(rc):
     rc.io_reads, rc.io_writes, rc.dyn_jumps = set(), set(), set()
     lines = [
@@ -1541,6 +1731,8 @@ def generate(rc):
         lines.append(f';; ===== Banque {b} =====')
         prev_end = None
         for ins in sorted(by_bank[b], key=lambda i: i.pc):
+            if ins.label or prev_end != ins.pc:
+                g.flush_cycles()
             if prev_end is not None and prev_end != ins.pc:
                 try:
                     g.canonicalize(ALLF)
@@ -1552,13 +1744,19 @@ def generate(rc):
                 g.canonicalize(live_in_of(rc, b, ins.pc, ins.pc))
             g.out.append(f'{label(b, ins.pc)}:')
             if (b, ins.pc) in HLE and not getattr(rc, 'no_hle', False):
+                if not ins.label:
+                    g.canonicalize(live_in_of(rc, b, ins.pc, ins.pc))
                 g.emit(f'jmp     {HLE[(b, ins.pc)]}')      # version native
             if ins.label or prev_end is None:
                 g.st.reset()
             if f'{b}:{ins.pc:04X}' in rc.irq_code:
-                g.emit(f'lea     {g.irq_cycles(ins)}(a3),a3')   # temps 6502 en IRQ (sans toucher au CCR)
+                g.cycles += g.irq_cycles(ins)
+            # a3 à jour avant tout saut et toute écriture datée (rt_ppu_time)
+            if ins.succ is None or len(ins.succ) != 1 or ins.mn in ('JSR', 'JMP') or g.timed(ins, ins.operand):
+                g.flush_cycles()
             try:
-                g.gen(ins)
+                if (b, ins.pc) not in g.merged:
+                    g.gen(ins)
             except RuntimeError as ex:
                 errors += 1
                 rc.warnings.append(f'{b}:{ins.pc:04X} {ins.mn}: {ex}')
@@ -1568,6 +1766,7 @@ def generate(rc):
                 prev_end = None
             else:
                 prev_end = (ins.pc + ins.len) & 0xFFFF
+        g.flush_cycles()
         if prev_end is not None:
             try:
                 g.canonicalize(ALLF)
@@ -1576,6 +1775,7 @@ def generate(rc):
             g.to_interp(prev_end)
         lines += g.out
         lines.append('')
+    shorten(lines)
     # Points d'entrée et table des sauts dynamiques (rt_dispatch_find)
     m = lambda a: rc.rom_byte(FIXED_E000, a) | (rc.rom_byte(FIXED_E000, a + 1) << 8)
     lines += [

@@ -201,7 +201,7 @@ def load_state(jag, s):
     banks = [s['prg'][0] if not s['swap'] else 14, s['prg'][1], 14 if not s['swap'] else s['prg'][0], 15]
     for i, b in enumerate(banks):
         jag.wr(jag.rt_vars + RT['slotbank'] + i, [b])
-        jag.wr(jag.rt_vars + RT['slotptr'] + 4 * i, struct.pack('>L', jag.prg_rom + b * 8192))
+        jag.wr(jag.rt_vars + RT['slotptr'] + 4 * i, struct.pack('>L', jag.prg_rom + b * 8192 + 0x8000 - i * 0x2000))   # adresse signée
     jag.var('mirror', s['mirror'])
     jag.var('ppuctrl', s['ctrl'])
     jag.var('ppumask', s['mask'])

@@ -7,7 +7,7 @@ ne les modélise pas).
 La cartouche output/CrisisForce.j64 (par exemple un build --autotest --stage N)
 démarre par le BIOS ; elle tourne par tranches d'images, et les compteurs du
 programme sont lus entre deux tranches : VBL, images de jeu (NMI terminés),
-images affichées, images en retard (VBL pendant le NMI), images sautées faute
+images affichées, images de jeu perdues (retard), images sautées faute
 de rendu GPU fini (B) ou de liste d'objets prête (L).
 
   python jagmcp_run.py [images] [tranche] [--shot=fichier.png] [--profile=N] [--gpuprofile=N]
