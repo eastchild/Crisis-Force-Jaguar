@@ -412,11 +412,12 @@ class Recompiler:
                 nb = self.bank_for(ins.bank, ins.pc, nxt)
                 if nb is not None and (nb, nxt) in self.insns:
                     self.insns[(nb, nxt)].label = True
-            # Appel ou saut vers une fenêtre commutable (dyn_call) : toutes les banques possibles
-            if ins.mn in ('JSR', 'JMP') and ins.mode == 'abs' and self.bank_for(ins.bank, ins.pc, ins.target) is None:
-                for b in range(16):
-                    if (b, ins.target) in self.insns:
-                        self.insns[(b, ins.target)].label = True
+            # Appel, saut ou table vers une fenêtre commutable : toutes les banques possibles
+            for t in ins.jtab or ([ins.target] if ins.mn in ('JSR', 'JMP') and ins.mode == 'abs' else []):
+                if self.bank_for(ins.bank, ins.pc, t) is None:
+                    for b in range(16):
+                        if (b, t) in self.insns:
+                            self.insns[(b, t)].label = True
         self.stack_analysis()
         self.return_sites()
         self.liveness()
@@ -1655,7 +1656,7 @@ class Gen:
             e(f'dc.l    {lb}')
         for lb, t in missing:
             self.out.append(f'{lb}:')
-            self.to_interp(t)
+            self.jump(ins, t, None)
 
 
 def live_in_of(rc, bank, pc, addr):

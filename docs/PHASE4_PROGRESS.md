@@ -742,7 +742,7 @@ Images de jeu perdues sur 20000 images (jagrun NTSC, partie automatique) :
 |---|---|---|---|---|---|---|---|
 | Perdues | 4,1 % | 12,2 % | 14,7 % | 4,9 % | 20,1 % | 13,3 % | 12,4 % |
 
-Aucune erreur ni exception. L'interpréteur a servi une fois, au niveau 1 (adresse non trouvée). Comparaison avec la NES sans écart : niveau 5 sur 4000 images, les autres sur 600 images après une minute de jeu.
+Aucune erreur ni exception. L'interpréteur servait encore 1 à 3 fois au niveau 1 (`$8132`, visée par la table de sauts de `$F50A`) : ces tables passent maintenant par le répartiteur, et il ne sert plus. Comparaison avec la NES sans écart : niveau 5 sur 4000 images, les autres sur 600 images après une minute de jeu.
 
 ## Reste à faire
 
