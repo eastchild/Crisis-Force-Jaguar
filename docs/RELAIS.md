@@ -1,12 +1,12 @@
 # Relais : état du projet au 2026-12-27
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-septième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-huitième retour »).
 
 ## Où on en est
 
 - Branche `feat/upgrade`. `dist/` et `output/` ne sont pas dans git.
 - Les quatre cartouches de `dist/` (normale, perfhud, diagol, nodraw) sont construites avec ce code.
-- Vitesse en jeu (NTSC, jagrun, scènes chargées) : 90 à 100 % des images de jeu selon le niveau. La musique garde son tempo même quand le jeu ralentit.
+- Vitesse en jeu (NTSC, jagrun, 20000 images par niveau) : 80 à 96 % des images de jeu selon le niveau (tableau dans `PHASE4_PROGRESS.md`). La musique garde son tempo même quand le jeu ralentit.
 - L'introduction (animation après l'écran titre) a été comparée image par image à la NES. Les défauts trouvés sont corrigés, elle tourne à 99-100 % de la vitesse NTSC. Validée à la main par l'utilisateur le 2026-12-26 (émulateur non précisé).
 - Autour de l'image, tout est noir en NTSC et en PAL : haut et bas (`strip_obj`), côtés (`HDB` / `HDE` dans `InitVideo`).
 - Dans l'introduction seulement, les gros sprites passent devant les petits (`.lintro` dans `nes_hle.s`). Coût en NTSC (JagMCP, 3000 images) : 2164 images affichées contre 2172 avant, surtout dans la scène des ennemis.
@@ -20,10 +20,11 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 1. **Essai à la main** dans Virtual Jaguar et BigPEmu avec les cartouches actuelles de `dist/`. Le son a été validé à l'oreille par l'utilisateur le 2026-12-26 (émulateur non précisé). S'il faut le retoucher : tous les carrés partagent `MIX_PULSE`, tous les bruits `MIX_NOISE` (`dsp.s`) : pour régler les bruitages ou la batterie à part, leur donner leur propre coefficient dans l'interruption I2S.
 2. **Matériel réel** : jamais essayé.
 3. **Mode 2 joueurs avec deux manettes** : seul le banc de test l'a couvert.
-4. **Retard restant en jeu** (NTSC) : 0 à 10 % des images de jeu dans les scènes chargées, le niveau 3 étant le pire. La NES n'y ralentit presque pas. Pistes, en part d'un champ au niveau 3 : `hle_sprites` (7 %), le tampon VRAM `hle_vflush` (5 %), la copie de l'OAM `rt_wr_4014` (4 %).
+4. **Retard restant en jeu** (NTSC) : 4 à 20 % des images de jeu sur 20000 images, le niveau 5 étant le pire. La NES n'y ralentit presque pas. Pistes, en part d'un champ au niveau 3 : `hle_sprites` (7 %), le tampon VRAM `hle_vflush` (5 %), la copie de l'OAM `rt_wr_4014` (4 %).
 
 ## Pièges à connaître
 
+- **Banques PRG :** le jeu commute toujours `$8000` et `$A000` ensemble (N et N + 1). `recomp6502.py` s'en sert (`bank_for`) pour les sauts et les instructions à cheval sur deux fenêtres.
 - **Ordre NMI / IRQ :** la première IRQ d'une image ne doit jamais passer avant la remise en place du défilement et des banques CHR par le NMI. Elle reste masquée de `hle_nmi_cli` (`$EB08`) à la fin de `hle_chr_all` (`$EBBB`). Sinon, des lettres remplacent les visages.
 - **RAM du GPU presque pleine :** 52 octets libres (32 avec `--perfhud`, 12 avec `--jagdebug`). `build.py` échoue si elle déborde.
 - **Registres :** le code 68000 interruptible (`hle_*`) garde a2, a4, a5 et a6 au contexte 6502. Une IRQ les reprend ; un oubli a déjà figé le jeu.
@@ -47,6 +48,7 @@ Il faut la ROM d'origine (`CRISIS_FORCE_ROM`, dossier du projet ou dossier paren
 | Cartouche normale (`output/CrisisForce.j64`) | `python build.py` |
 | Variantes de `dist/` | `python build.py --perfhud`, `--diagol` ou `--nodraw` |
 | Code recompilé contre la NES | `python tools/recomp_test.py 900 [niveau]`, avec `--2p`, `--options` ou `--interp` |
+| Même contrôle loin dans un niveau, avant chaque version (4 à 5 min par niveau) | `python tools/recomp_test.py 4000 [niveau] --lives`, pour les niveaux 1 à 7 |
 | Liste d'objets écrite par le GPU | `python tools/ol_test.py`, après `python build.py` |
 | Son : musique et bruitages indépendants | `python tools/sound_test.py` |
 | Son : cadences du DSP | `python tools/dsp_test.py`, après `python build.py` |

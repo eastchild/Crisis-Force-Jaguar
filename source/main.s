@@ -1485,7 +1485,6 @@ PAD_LEFT        equ 4
 PAD_RIGHT       equ 5
 PAD_B           equ 7
 PAD_C           equ 13
-PAD_OPTION      equ 19
 
 ;; Boutons NES envoyés par A / B / C pour chaque attribution de la ligne KEY
 ;; (même ordre que KEY_PERMS de tools/rom_patches.py : bouton de la

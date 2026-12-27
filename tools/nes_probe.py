@@ -30,7 +30,6 @@ ROM_PATH = rom_path.find_rom()       # CRISIS_FORCE_ROM, dossier du projet ou pa
 CYCLES_PER_FRAME = 29781
 CYCLES_PER_LINE = 113.667
 VBLANK_START = int(241 * CYCLES_PER_LINE)
-PRERENDER = int(261 * CYCLES_PER_LINE)
 
 # Palette maître 2C02 (valeurs usuelles des émulateurs)
 NES_RGB = [

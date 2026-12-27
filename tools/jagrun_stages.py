@@ -9,7 +9,9 @@ relevé des pièges du matériel (--audit), compteurs du programme et capture.
 
 --snaps : garde les captures (dossier/stageN_ntsc.png, stageN_pal.png) : à regarder.
 Dossier hors de output/, que build.py vide. Sans --snaps : pas de capture.
-Code de sortie 1 si erreur du runtime, exception 68000 ou piège relevé.
+Code de sortie 1 si erreur du runtime, exception 68000, piège relevé, ou code du jeu passé par
+l'interpréteur de secours (interp : environ 10 fois plus lent, code non recompilé).
+Pour voir loin dans les niveaux, faire un essai long avant chaque version (20000 images : 10 à 15 min par niveau).
 Variable : JAGRUN (jagrun.exe).
 """
 
@@ -44,7 +46,9 @@ def run_stage(stage, frames, snaps):
         print(f'niveau {stage} : build échoué', flush=True)
         return False
     s = symbols()
-    peeks = {'err': (s['rt_vars'] + 58, 2), 'exc': (s['exc_vec'], 2), 'vbl': (s['rt_vars'] + s['rt_frame'], 4)}
+    peeks = {'err': (s['rt_vars'] + 58, 2), 'exc': (s['exc_vec'], 2),
+             'interp': (s['rt_vars'] + s['rt_interp_count'], 4), 'vbl': (s['rt_vars'] + s['rt_frame'], 4)}
+    peeks['ip_log'] = (s['ip_log'], 16)         # 2 entrées du journal de l'interpréteur (gen_interp.py)
     peeks.update((n, (s['stat_' + n], 4)) for n in ('nmi', 'drawn', 'lag', 'gpubusy'))
     runs = {}
     for tv in ('ntsc', 'pal'):
@@ -63,10 +67,13 @@ def run_stage(stage, frames, snaps):
             m = re.search(rf'^\W*0*{a:X}\b\W*((?:[0-9A-F]{{2}} ?)+)', text, re.M | re.I)
             val[name] = int(m[1].replace(' ', '')[:2 * n], 16) if m else None
         bad = traps(text)
-        ok &= p.returncode == 0 and val['err'] == 0 and val['exc'] == 0 and not bad and bool(val['nmi'])
+        log = val.pop('ip_log')
+        ok &= p.returncode == 0 and val['err'] == 0 and val['exc'] == 0 and val['interp'] == 0 and not bad and bool(val['nmi'])
         print(f'niveau {stage} {tv} : ' + ' '.join(f'{k}={v}' for k, v in val.items()) + f' ; {len(bad)} piège(s)', flush=True)
         for t in bad:
             print(t[:260], flush=True)
+        if val['interp']:           # adresse 6502 (.w), appelant 68000 (.l), pile (.w)
+            print(f'  interpréteur : journal {log:032X}', flush=True)
     return ok
 
 

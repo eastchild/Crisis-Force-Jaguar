@@ -120,7 +120,6 @@ def check_68k(code, base, start, end, near, stop_at_jmp=False):
 
 WRITE_ONLY = {'move', 'movei', 'moveq', 'movefa', 'moveta', 'load', 'loadb', 'loadw', 'loadp', 'resmac',
               'mtoi', 'normi'}
-NO_DEST = {'store', 'storeb', 'storew', 'storep', 'cmp', 'cmpq', 'btst', 'jump', 'jr', 'nop'}
 LONG_LAT = {'load', 'loadb', 'loadw', 'loadp', 'div'}
 
 
@@ -217,8 +216,6 @@ def check_risc(fname, syms):
                 reads += regs_in(a)
             if mn not in WRITE_ONLY and dest is not None:
                 reads.append(dest)
-            if mn.startswith('load') or mn == 'move' and args[0].lower() == 'pc':
-                pass
         # bogue du scoreboard : store indexé d'un résultat long pas encore lu
         if mn == 'store' and len(args) > 1 and re.match(r'\(r1[45]\+', args[1].lower()):
             for r in regs_in(args[0]):
@@ -269,9 +266,7 @@ def check_risc(fname, syms):
                 pending[dest] = (mn, no)
             else:
                 pending.pop(dest, None)
-        prev_dest = dest if mn in WRITE_ONLY or dest is not None else None
-        if mn in ('jump', 'jr'):
-            prev_dest = None
+        prev_dest = dest
     return faults
 
 

@@ -727,11 +727,28 @@ Images de jeu sur 600 champs (jagrun NTSC, mêmes scènes que ci-dessus) :
 - **Retirés :** `gpu_test.py` (faire `jag_sim.py 600 image.png`), `jag_sim.screen()`, `docs/history/`, les options `--oldtile`, `--norowsig`, `--noraster`, `--noedgemask` et `--pillarbox`, la variable `a_xpos` (toujours 0 : 8 octets de RAM GPU rendus), du code inutilisé.
 - **Dessin du GPU :** rendus identiques au bit près avant et après (`gpu_regress`, niveaux 3 et 5) ; `ol_test` à 0 écart.
 
+## Vingt-huitième retour : instructions à cheval sur deux banques
+
+- **Erreur de traduction corrigée :** une instruction qui commence à la fin d'une fenêtre de 8 Ko finit dans la banque suivante. `recomp6502.py` lisait la fin dans la même banque. Trois instructions étaient fausses : `6:9FFF` (`BNE $A007` au lieu de `$A015`), `2:9FFE` et `14:DFFE`. Au niveau 5, vers une minute de jeu, `6:9FFF` donnait un résultat différent de la NES 61 fois sur 61 ; 0 fois après la correction.
+- **Sauts entre `$8000` et `$A000` :** directs, sans répartiteur ni interpréteur. Les cibles d'appels venant des banques fixes sont marquées comme points d'entrée.
+- **`nes_interp.s` :** refait par `build.py` avec le reste du code généré, et retiré de git.
+- **Tests :** `jagrun_stages` échoue si l'interpréteur a servi (`interp`) ; `mame_stages` commence ses captures après l'éclair blanc du début de niveau ; `jagmcp_run` calcule avec 50 images/s (JagMCP est en PAL).
+- **Contrôle long contre la NES :** `recomp_test.py 4000 N --lives` pour chaque niveau avant une version ; l'essai habituel de 900 images s'arrêtait avant l'erreur.
+- **Retiré :** `tools/risc_cycles.py` (`jagrun --advise --functions` donne la même chose, avec des temps mesurés sur console).
+
+Images de jeu perdues sur 20000 images (jagrun NTSC, partie automatique) :
+
+| Niveau | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| Perdues | 4,1 % | 12,2 % | 14,7 % | 4,9 % | 20,1 % | 13,3 % | 12,4 % |
+
+Aucune erreur ni exception. L'interpréteur a servi une fois, au niveau 1 (adresse non trouvée). Comparaison avec la NES sans écart : niveau 5 sur 4000 images, les autres sur 600 images après une minute de jeu.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
 2. **Matériel réel** (cartouche flash ou Skunkboard).
 3. **Mode 2 joueurs** avec deux manettes.
-4. **Retard restant en NTSC** (0 à 10 % des images de jeu dans les scènes chargées, niveau 3 au pire) ; pistes : `hle_sprites`, `hle_vflush`, copie de l'OAM.
+4. **Retard restant en NTSC** (4 à 20 % des images de jeu sur 20000 images, niveau 5 au pire) ; pistes : `hle_sprites`, `hle_vflush`, copie de l'OAM.
 
 *Document mis à jour : 2026-12-27*

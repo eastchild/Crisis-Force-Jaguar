@@ -128,7 +128,7 @@ def main():
             d = {k: c[k] - prev[k] for k in c}
             v = max(1, d['vbl'])
             print(f'{done:6d}  | {d["vbl"]:4d} {d["stat_nmi"]:4d} {d["stat_drawn"]:4d} {d["stat_lag"]:5d} '
-                  f'{d["stat_gpubusy"]:4d} | {60 * d["stat_nmi"] / v:6.1f} {60 * d["stat_drawn"] / v:6.1f}')
+                  f'{d["stat_gpubusy"]:4d} | {50 * d["stat_nmi"] / v:6.1f} {50 * d["stat_drawn"] / v:6.1f}')     # JagMCP est en PAL
         prev = c
     if 'shot' in opt:
         j.call('video.screenshot', path=os.path.abspath(opt['shot']))

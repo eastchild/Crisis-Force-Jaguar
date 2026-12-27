@@ -4,7 +4,8 @@ Non-régression rapide sous MAME (sans affichage) : pour chaque niveau, build
 --autotest --stage N, partie automatique de `images` images (BIOS compris), puis
 compteurs du programme (erreur du runtime, exception 68000, images de jeu,
 images affichées, VBL pendant le NMI, images sautées faute de rendu GPU / de
-liste) et captures d'écran (une toutes les 120 images à partir de 900 : elles
+liste) et captures d'écran (une toutes les 120 images à partir de 1100, après
+l'éclair blanc du début de niveau, qui existe aussi sur NES : elles
 doivent montrer une image, pas un écran uni).
 
 MAME ne reproduit pas la contention du bus : pour la vitesse, voir
@@ -38,7 +39,7 @@ local S = {}
 for k, v in string.gmatch(os.getenv("CF_SYMS"), "([%w_]+)=(%d+)") do S[k] = tonumber(v) end
 emu.register_frame_done(function()
   f = f + 1
-  if f >= 900 and f % 120 == 0 then manager.machine.video:snapshot() end
+  if f >= 1100 and f % 120 == 0 then manager.machine.video:snapshot() end
   if f == n then
     local out = io.open(os.getenv("CF_OUT"), "w")
     out:write(string.format("err=%d exc=%d nmi=%d drawn=%d lag=%d gpubusy=%d vbl=%d\n",
