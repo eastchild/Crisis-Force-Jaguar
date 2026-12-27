@@ -19,7 +19,6 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Variables du rendu du décor : longs de gb_vars
-GB_LEFT     equ 0                      ; bandes restantes
 GB_BAND     equ 1                      ; bande courante
 GB_PLANE    equ 2                      ; plan de la bande
 GB_CACHE    equ 3                      ; cache du plan
@@ -62,7 +61,7 @@ gpu_go:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Décor, bande par bande (snap_bands) : seules les rangées de tuiles visibles
 ;; dans la bande sont mises à jour, dans le plan de la bande, avec ses banques
-;; CHR. Variables en RAM GPU (gb_vars) ; rangée : gpu_bg_rowdraw (retour r31).
+;; CHR. Variables en RAM GPU (gb_vars) ; rangée : gpu_bg_coldraw (retour r31).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 gpu_bg:
@@ -295,8 +294,6 @@ gpu_bg_mok:
     move    r3,r0                      ; première colonne (r3) : clé r3
     shlq    #2,r0
     add     r0,r5
-    .if ^^defined NOROWSIG             ; (build --norowsig : référence sans signature)
-    .else
     ;; Signature de la rangée de ce plan (bg_rowsig, 64 octets : 8 longs de
     ;; tuiles, 2 d'attributs, les 4 banques CHR du décor, colonnes rendues).
     ;; Rangée inchangée depuis son dernier rendu, colonnes r3..r22-1 déjà
@@ -468,56 +465,6 @@ gpu_bg_sdiff:
     shlq    #16,r0
     or      r22,r0
     store   r0,(r15)                   ; colonnes rendues (signature + 56)
-    .endif
-    .if ^^defined OLDTILE              ; (build --oldtile : boucle d'origine, référence)
-gpu_bg_tile:
-    ;; Numéro de tuile
-    move    r2,r15
-    shlq    #5,r15
-    add     r3,r15
-    add     r4,r15
-    loadb   (r15),r16                  ; r16 = tuile
-    ;; Attribut : $3C0 + (ty>>2)*8 + (tx>>2)
-    move    r2,r15
-    shrq    #2,r15
-    shlq    #3,r15
-    move    r3,r17
-    shrq    #2,r17
-    add     r17,r15
-    movei   #$3C0,r17
-    add     r17,r15
-    add     r4,r15
-    loadb   (r15),r17
-    ;; décalage = ((ty & 2) << 1) | (tx & 2)
-    moveq   #2,r18
-    and     r2,r18
-    shlq    #1,r18
-    moveq   #2,r19
-    and     r3,r19
-    or      r19,r18
-    sh      r18,r17                    ; sh : décalage à droite si positif
-    moveq   #3,r18
-    and     r18,r17                    ; r17 = palette
-    ;; Adresse CHR : table + tuile*16 -> banque de 1 Ko
-    shlq    #4,r16
-    add     r7,r16
-    move    r16,r18
-    shrq    #10,r18
-    shlq    #2,r18
-    add     r8,r18
-    load    (r18),r18                  ; pointeur de la banque
-    and     r13,r16
-    add     r18,r16                    ; r16 = données de la tuile
-    ;; Clé = données | palette << 30 ; comparaison au cache
-    move    r17,r18
-    shlq    #30,r18
-    or      r16,r18
-    load    (r5),r19
-    cmp     r18,r19
-    movei   #gpu_bg_next,r0
-    jump    eq,(r0)
-    nop
-    .else
     ;; Invariants de la rangée pour la boucle des tuiles : r2 = tuiles de la
     ;; rangée, r1 = attributs ($3C0 + (ty>>2)*8), gb_rs = (ty & 2) << 1
     moveq   #2,r0
@@ -569,7 +516,6 @@ gpu_bg_tile:
     movei   #gpu_bg_next,r0
     jump    eq,(r0)
     nop
-    .endif
     store   r18,(r5)
     ;; Cache des tuiles converties (bg_tdata : 64 octets, rangées de 8 pixels
     ;; 8 bpp) : entrée ((données >> 4) ^ (palette << 7)) & 511, clé (même
@@ -1155,7 +1101,7 @@ gpu_spr_next:
 ;; de tête sont déjà dans le tampon (InitObjectLists). Le 68000 l'affiche à la
 ;; VBL (jag_vbl, RefreshOL).
 ;; r15 = objet suivant, r16 = son adresse dans ObjectList (phrases : LINK),
-;; r17 = a_ypos, r18 = a_xpos, r19 = PITCH | DWIDTH | DEPTH, r23 = $FFF,
+;; r17 = a_ypos, r19 = PITCH | DWIDTH | DEPTH, r23 = $FFF,
 ;; r24 = $2001, r25 = tampon, r27 = gol_obj
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -1168,8 +1114,6 @@ gpu_ol:
     shrq    #3,r16
     movei   #a_ypos,r0
     loadw   (r0),r17
-    movei   #a_xpos,r0
-    loadw   (r0),r18
     movei   #(NES_PITCH_PHRASES<<18)|(1<<15)|O_DEPTH8,r19
     movei   #$FFF,r23
     movei   #snap_regs+SR_MASK,r0
@@ -1525,7 +1469,6 @@ gol_obj:
     store   r5,(r15+2)
     shlq    #28,r4
     or      r19,r4
-    add     r18,r3
     and     r23,r3
     or      r3,r4
     store   r4,(r15+3)

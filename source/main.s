@@ -150,21 +150,19 @@ Start:
 ;; Vidéo (d'après le startup Atari) : 320x240 RGB16, NES centrée
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-HSIDE           equ (1280-(256*NES_PIXCLK))/2 ; bordure de chaque côté (0, sauf --pillarbox)
-
 InitVideo:
     move.w  CONFIG,d0
     andi.w  #VIDTYPE,d0
     beq.s   .pal
     move.w  #525,frame_hl              ; demi-lignes par image
-    move.w  #176+HSIDE,d2              ; 1re horloge de l'image
+    move.w  #176,d2                    ; 1re horloge de l'image
     move.w  #844+1,d0                  ; horloges par demi-ligne (HP + 1)
     move.w  #NTSC_VMID,d6
     move.w  #NTSC_HEIGHT,d4
     bra.s   .calc
 .pal:
     move.w  #625,frame_hl
-    move.w  #196+HSIDE,d2
+    move.w  #196,d2
     move.w  #850+1,d0
     move.w  #PAL_VMID,d6
     move.w  #PAL_HEIGHT,d4
@@ -188,7 +186,6 @@ InitVideo:
     move.w  d6,a_vde
     move.w  d5,VDB
     move.w  #$FFFF,VDE
-    move.w  #0,a_xpos                  ; l'image commence au 1er pixel affiché
     ;; Image NES (240 lignes) centrée verticalement
     move.w  d6,d0
     sub.w   d5,d0
@@ -1161,9 +1158,6 @@ jag_raster_pre:
 ;; groupe. L'état actuel (avant elle) forme une bande à la ligne du groupe et
 ;; elle commence un nouveau groupe (rt_pvc). Détruit d3-d5 (cf. rt_ppu_time).
 jag_ppu_split:
-    .if ^^defined NORASTER
-    rts
-    .endif
     tst.b   jag_in_irq                 ; écritures de la NMI : pas de bande
     beq.s   .lr
     move.w  d4,rt_pvc(a6)              ; nouveau groupe
@@ -1195,9 +1189,6 @@ jag_raster_post:
     move.w  irq_nom16,d5
     bsr     PitAt
 .lpitok:
-    .if ^^defined NORASTER
-    rts
-    .endif
     move.w  rt_pvc(a6),d4
     tst.w   rt_pvc0(a6)
     bne.s   .lt
@@ -1340,8 +1331,6 @@ InitObjectLists:
     st      ol_full
     ;; Objets fixes de la fin de liste, sans leur LINK (ajouté par le GPU)
     lea     ol_tail,a0
-    .if ^^defined NOEDGEMASK
-    .else
     ;; Cache du bord droit : un morceau de décor peut dépasser de 1 à 7 pixels
     ;; à droite de l'image NES (largeur affichée arrondie à la phrase de 8
     ;; pixels quand le défilement X n'est pas multiple de 8). Objet opaque de
@@ -1352,7 +1341,6 @@ InitObjectLists:
     move.l  #1<<16,d3
     move.l  #(1<<28)|(1<<15)|O_DEPTH8|256,d4
     bsr.s   .lobj
-    .endif
     .if ^^defined DIAGOL
     ;; build --diagol : grille de points (CLUT 254, magenta) en dernier objet,
     ;; pour voir si l'OP traite la fin de la liste sur toutes les lignes
@@ -1403,7 +1391,6 @@ InitObjectLists:
     or.w    d1,d2                      ; HEIGHT(14-23) YPOS(3-13)
     move.l  d2,(a0)+
     move.l  d3,(a0)+
-    add.w   a_xpos,d4
     move.l  d4,(a0)+
     rts
 
@@ -1919,7 +1906,6 @@ DSPCodeEnd:
 a_vdb:          ds.w    1
 a_vde:          ds.w    1
 a_ypos:         ds.w    1
-a_xpos:         ds.w    1              ; XPOS (pixels) du bord gauche de l'image NES
 int_enables:    ds.w    1              ; interruptions Tom actives (C_VIDENA, C_PITENA)
 clut_last:      ds.l    8              ; palette NES chargée dans la CLUT
     .if ^^defined DIAGOL

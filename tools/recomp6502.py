@@ -730,10 +730,6 @@ class Gen:
         return f'.r{self.uid}'
 
     # ---------- drapeaux ----------
-    def carry_alive(self):
-        st = self.st
-        return st.ck is not None or st.cx is not None or st.cc is not None
-
     def clobbered(self, clobbers):
         st = self.st
         if 'X' in clobbers:

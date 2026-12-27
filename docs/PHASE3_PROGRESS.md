@@ -127,7 +127,7 @@ C'est un interpréteur 6502 complet en 68000, pour le code non couvert par les t
 
 - **Boucle principale** :
   - applique les écritures de registres ;
-  - fait tourner le séquenceur de trame à 240 Hz : enveloppes, compteurs de durée, sweep, compteur linéaire ;
+  - fait tourner le séquenceur de trame (240 pas par seconde, 5 pas par tour comme le demande le jeu) : enveloppes, compteurs de durée, sweep, compteur linéaire ;
   - calcule les paramètres de synthèse.
 - **Interruption I2S à 25 971 Hz** :
   - deux carrés, triangle, bruit LFSR ;
@@ -141,10 +141,9 @@ C'est un interpréteur 6502 complet en 68000, pour le code non couvert par les t
 | Outil | Rôle |
 |---|---|
 | `tools/recomp_test.py [frames] [niveau] [--interp] [--2p]` | Banc différentiel sous Unicorn (68000). Pour chaque NMI/IRQ de la ROM exécutée par py65, l'état d'entrée est chargé et le gestionnaire recompilé est exécuté. RAM, WRAM, VRAM, palette, OAM, registres et écritures du son sont ensuite comparés à la référence ; en cas d'écart, une comparaison instruction par instruction le localise. `--interp` exécute tout par l'interpréteur de secours ; `--2p` joue une partie à deux joueurs. Code de sortie 1 en cas d'écart. |
-| `tools/jag_sim.py [frames] [png] [--gpu]` | Programme Jaguar complet sous Unicorn : interruptions VBL et PIT injectées, GPU simulé ou réel (`--gpu`, émulateur RISC avec contrôle des écritures hors zones). |
+| `tools/jag_sim.py [frames] [png] [--gpu]` | Programme Jaguar complet sous Unicorn : interruptions VBL et PIT injectées, vrai code GPU avec `--gpu` (émulateur RISC, contrôle des écritures hors zones), sinon rien n'est dessiné, sauf les 6 dernières images si un PNG est demandé. |
 | `tools/jrisc.py` | Émulateur des processeurs RISC de Tom et Jerry (encodages vérifiés sur rmac). |
-| `tools/gpu_test.py` | Exécute `gpu.s` sur l'état réel du programme et compose l'image (PNG). |
-| `tools/dsp_test.py [secondes]` | Exécute `dsp.s` avec les écritures APU réelles du jeu et écrit `assets/sound_preview/dsp_stage1.wav`. |
+| `tools/dsp_test.py [secondes]` | Contrôle les cadences du séquenceur (code de sortie 1 en cas d'écart). Avec une durée, exécute aussi `dsp.s` avec les écritures APU réelles du jeu et écrit `assets/sound_preview/dsp_stage1.wav`. |
 
 `pip install py65 pillow unicorn capstone` est requis.
 

@@ -7,17 +7,9 @@
 ;; Pixel de 5 cycles d'horloge vidéo : 256 pixels NES x 5 = 1280 cycles, soit
 ;; exactement la largeur d'un écran Jaguar natif 320x240 (320 x 4 cycles) :
 ;; l'image NES occupe toute la largeur, sans mise à l'échelle
-    .if ^^defined PILLARBOX
-;; build --pillarbox : pixel de 4 cycles (mode 320 colonnes), image NES de
-;; 256 pixels centrée avec des bordures
-NES_VMODE           equ PWIDTH4|BGEN|CSYNC|(3<<1)|VIDEN     ; $06C7
-NES_PIXCLK          equ 4
-    .else
 NES_VMODE           equ PWIDTH5|BGEN|CSYNC|(3<<1)|VIDEN     ; $08C7
 NES_PIXCLK          equ 5              ; cycles d'horloge vidéo par pixel
-    .endif
 NES_HEIGHT          equ 240
-;; (position horizontale : a_xpos, calculée par InitVideo selon NTSC / PAL)
 NES_PITCH_PHRASES   equ 32             ; 256 octets par ligne (8 bpp)
 NT_BYTES            equ 256*240        ; une nametable rendue
 

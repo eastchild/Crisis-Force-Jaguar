@@ -61,7 +61,8 @@ second joypad (player 2, not tested yet).
 ### Building
 
 Requirements:
-- Python 3 with `py65` (`pip install py65`), for the recompilation,
+- Python 3 with `py65` and `capstone` (`pip install py65 capstone`), for the recompilation and
+  the hardware rule check,
 - JagStudio, for `rmac`, `rln`, `include/JAGUAR.INC` and `include/Univ.bin`: set `JAGSTUDIO`
   to its `buildfiles` directory (default `D:\source_codes\jagstudio\buildfiles`),
 - the original ROM, *Crisis Force (Japan) (En).nes* (SHA-1
@@ -81,7 +82,7 @@ python build.py --autotest --stage N   # test build: automatic play from stage N
 `output/CrisisForce.j64` is a 4 MB cartridge image (BigPEmu, MAME, flash cartridges,
 SkunkBoard); `output/CrisisForce.abs` runs in Virtual Jaguar. The test tools in `tools/`
 (`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `ol_test.py`, `risc_cycles.py`, `dsp_test.py`) also need
-`unicorn`, `Pillow` and `capstone`. `tools/jagmcp_run.py` measures the real speed (game
+`unicorn` and `Pillow`. `tools/jagmcp_run.py` measures the real speed (game
 frames, drawn frames, dropped frames, 68000 and GPU profiles) in
 JagMCP, a cycle-faithful emulator built from the MiSTer core (set
 `JAGMCP` and `JAG_BIOS`). `tools/mame_stages.py` is a quick headless regression in MAME
@@ -162,7 +163,8 @@ est lue comme la deuxième manette NES (joueur 2, pas encore testé).
 ### Compilation
 
 Prérequis :
-- Python 3 avec `py65` (`pip install py65`), pour la recompilation,
+- Python 3 avec `py65` et `capstone` (`pip install py65 capstone`), pour la recompilation et le
+  contrôle des règles du matériel,
 - JagStudio, pour `rmac`, `rln`, `include/JAGUAR.INC` et `include/Univ.bin` : la variable
   `JAGSTUDIO` donne son dossier `buildfiles` (par défaut `D:\source_codes\jagstudio\buildfiles`),
 - la ROM d'origine, *Crisis Force (Japan) (En).nes* (SHA-1
@@ -183,7 +185,7 @@ python build.py --autotest --stage N   # version de test : partie automatique à
 `output/CrisisForce.j64` est une image de cartouche de 4 Mo (BigPEmu, MAME, cartouches flash,
 SkunkBoard) ; `output/CrisisForce.abs` se lance dans Virtual Jaguar. Les outils de test de
 `tools/` (`recomp_test.py`, `jag_sim.py`, `gpu_regress.py`, `ol_test.py`, `risc_cycles.py`, `dsp_test.py`)
-demandent en plus `unicorn`, `Pillow` et `capstone`. `tools/jagmcp_run.py` mesure la vitesse
+demandent en plus `unicorn` et `Pillow`. `tools/jagmcp_run.py` mesure la vitesse
 réelle (images de jeu, images affichées, images sautées, profils du 68000 et du GPU) dans
 JagMCP, un émulateur fidèle au cycle près tiré du cœur MiSTer (variables `JAGMCP` et
 `JAG_BIOS`). `tools/mame_stages.py` est une non-régression rapide sous MAME, sans fenêtre

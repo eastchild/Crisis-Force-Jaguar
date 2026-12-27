@@ -22,7 +22,7 @@
 
 DSP_SCLK        equ 15                 ; 26 593 900 / (64 * 16) = 25 971 Hz
 DSP_SMODE       equ $15
-QF_SAMPLES      equ 108                ; échantillons par quart de trame (25971/240)
+QF_SAMPLES      equ 108                ; échantillons par pas du séquenceur (25971/240)
 
 ;; Mixage (approximation linéaire du mélangeur NES), sortie 16 bits signée
 MIX_PULSE       equ 226
@@ -140,8 +140,8 @@ dsp_start:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Boucle principale (banc 1)
 ;; r14 = dsp_params  r20 = anneau  r21 = &index d'écriture  r22 = index de lecture
-;; r23 = dsp_sample_count  r24 = échantillon du prochain quart de trame
-;; r25 = pas du séquenceur (0-3)
+;; r23 = dsp_sample_count  r24 = échantillon du prochain pas du séquenceur
+;; r25 = pas du séquenceur (0-4)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
     movei   #dsp_params,r14
@@ -197,7 +197,9 @@ dsp_after_write:
     nop
 
 dsp_no_write:
-    ;; 2. séquenceur de trame : un quart toutes les QF_SAMPLES
+    ;; 2. séquenceur de trame : un pas toutes les QF_SAMPLES (240 Hz)
+    ;; shortcut: toujours 5 pas (quarts aux pas 0, 1, 2 et 4 ; demi-trames aux pas 1
+    ;; et 4), le jeu n'écrit que $C0 dans $4017 ; à revoir s'il passe à 4 pas
     load    (r23),r0
     cmp     r24,r0                     ; r0 - r24
     movei   #dsp_main,r1
@@ -205,23 +207,37 @@ dsp_no_write:
     nop
     movei   #QF_SAMPLES,r1
     add     r1,r24
+    movei   #dsp_drum_clock,r6         ; batterie : à chaque pas
+    move    pc,r26
+    jump    t,(r6)
+    addqt   #6,r26
+    movei   #dsp_no_half,r1
+    cmpq    #3,r25
+    jump    eq,(r1)
+    nop
     movei   #dsp_quarter,r1
     move    pc,r29
     jump    t,(r1)
     addqt   #6,r29
-    ;; demi-trame aux pas 1 et 3
-    btst    #0,r25
-    movei   #dsp_no_half,r1
-    jump    eq,(r1)
+    cmpq    #1,r25
+    jr      eq,dsp_do_half
     nop
+    movei   #dsp_no_half,r1
+    cmpq    #4,r25
+    jump    ne,(r1)
+    nop
+dsp_do_half:
     movei   #dsp_half,r1
     move    pc,r29
     jump    t,(r1)
     addqt   #6,r29
 dsp_no_half:
     addq    #1,r25
-    moveq   #3,r1
-    and     r1,r25
+    cmpq    #5,r25
+    jr      ne,dsp_seq_ok
+    nop
+    moveq   #0,r25
+dsp_seq_ok:
     movei   #dsp_update,r1
     move    pc,r29
     jump    t,(r1)
@@ -433,7 +449,7 @@ dsp_wd_set:
     store   r2,(r1)                    ; note suivante
     moveq   #1,r0
     addq    #4,r1
-    store   r0,(r1)                    ; jouée au prochain quart de trame
+    store   r0,(r1)                    ; jouée au prochain pas du séquenceur
     and     r0,r3
     shlq    #1,r3
     addq    #4,r1
@@ -577,13 +593,9 @@ dsp_w_none:
 ;; Séquenceur de trame ; retour par (r29)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; Quart de trame : batterie, enveloppes (carrés, bruit) et compteur linéaire
+;; Quart de trame : enveloppes (carrés, bruit) et compteur linéaire
 dsp_quarter:
     move    r29,r27                    ; (r27 du banc 1 : libre)
-    movei   #dsp_drum_clock,r6
-    move    pc,r26
-    jump    t,(r6)
-    addqt   #6,r26
     movei   #dsp_ch_p1,r15
     movei   #dsp_env_clock,r6
     move    pc,r26
@@ -627,7 +639,7 @@ dsp_q_end:
     jump    t,(r27)
     nop
 
-;; Batterie : note suivante quand la durée est écoulée ; retour par (r26)
+;; Batterie : note suivante quand la durée est écoulée (à chaque pas du séquenceur) ; retour par (r26)
 dsp_drum_clock:
     movei   #dsp_drum_div,r4
     load    (r4),r0

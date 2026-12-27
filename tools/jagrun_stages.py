@@ -8,6 +8,7 @@ relevé des pièges du matériel (--audit), compteurs du programme et capture.
   python jagrun_stages.py [niveaux, ex. 1,2,5] [images] [--snaps=dossier]
 
 --snaps : garde les captures (dossier/stageN_ntsc.png, stageN_pal.png) : à regarder.
+Dossier hors de output/, que build.py vide. Sans --snaps : pas de capture.
 Code de sortie 1 si erreur du runtime, exception 68000 ou piège relevé.
 Variable : JAGRUN (jagrun.exe).
 """
@@ -47,8 +48,9 @@ def run_stage(stage, frames, snaps):
     peeks.update((n, (s['stat_' + n], 4)) for n in ('nmi', 'drawn', 'lag', 'gpubusy'))
     runs = {}
     for tv in ('ntsc', 'pal'):
-        cmd = [JAGRUN, os.path.join(OUT, 'CrisisForce.j64'), '--frames', str(frames), '--dirty-start', SEED, '--audit',
-               '--shot', os.path.join(snaps, f'stage{stage}_{tv}.png')]
+        cmd = [JAGRUN, os.path.join(OUT, 'CrisisForce.j64'), '--frames', str(frames), '--dirty-start', SEED, '--audit']
+        if snaps:
+            cmd += ['--shot', os.path.join(snaps, f'stage{stage}_{tv}.png')]
         for a, n in peeks.values():
             cmd += ['--peek', f'{a:X},{n}']
         runs[tv] = subprocess.Popen(cmd + (['--pal'] if tv == 'pal' else []), stdout=subprocess.PIPE,
@@ -72,9 +74,13 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     stages = [int(x) for x in args[0].split(',')] if args else list(range(1, 8))
     frames = int(args[1]) if len(args) > 1 else 900
-    snaps = os.path.abspath(next((a[8:] for a in sys.argv[1:] if a.startswith('--snaps=')), OUT))
-    os.makedirs(snaps, exist_ok=True)
-    results = [run_stage(st, frames, snaps) for st in stages]
+    snaps = next((os.path.abspath(a[8:]) for a in sys.argv[1:] if a.startswith('--snaps=')), None)
+    if snaps:
+        os.makedirs(snaps, exist_ok=True)
+    try:
+        results = [run_stage(st, frames, snaps) for st in stages]
+    finally:            # la cartouche de test ne reste pas dans output/
+        subprocess.run([sys.executable, os.path.join(PROJECT_DIR, 'build.py')], check=True)
     sys.exit(not all(results))
 
 

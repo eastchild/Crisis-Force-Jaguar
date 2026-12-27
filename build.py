@@ -4,6 +4,7 @@ Script de build pour Crisis Force sur Atari Jaguar
 Utilise JagStudio (rmac, rln) pour assembler et linker
 """
 
+import argparse
 import glob
 import os
 import sys
@@ -38,15 +39,22 @@ SOURCE_FILES = [
     os.path.join(SOURCE_DIR, 'nes_runtime.s'),
 ]   # (source/nes_code.s est produit par tools/recomp6502.py : voir recompile())
 
-# Options de build de test :
-#   --autotest : partie lancée sans écran titre, tir et déplacements automatiques
-DEFINES = [name for flag, name in (('--autotest', 'AUTOTEST'), ('--jagdebug', 'JAGDEBUG'), ('--noraster', 'NORASTER'), ('--perfhud', 'PERFHUD'), ('--noedgemask', 'NOEDGEMASK'), ('--pillarbox', 'PILLARBOX'), ('--diagol', 'DIAGOL'), ('--nodraw', 'NODRAW'), ('--norowsig', 'NOROWSIG'), ('--oldtile', 'OLDTILE'))
-           if flag in sys.argv]
+# Options (python build.py --help)
+_parser = argparse.ArgumentParser(description='Build de Crisis Force pour Atari Jaguar', allow_abbrev=False)
+for _flag, _help in (('autotest', 'partie lancée sans écran titre, tir et déplacements automatiques'),
+                     ('perfhud', 'HUD de mesure'),
+                     ('nodraw', 'HUD de mesure seul, rien n\'est dessiné'),
+                     ('diagol', 'grille de points pour contrôler la liste d\'objets'),
+                     ('jagdebug', 'couleur de bordure selon l\'étape du GPU')):
+    _parser.add_argument(f'--{_flag}', dest='defines', action='append_const', const=_flag.upper(), default=[], help=_help)
+_parser.add_argument('--recomp', action='store_true', help='refait la recompilation du code 6502')
+_parser.add_argument('--stage', type=int, choices=range(1, 8), help='niveau de départ d\'une nouvelle partie')
+ARGS = _parser.parse_args()
+DEFINES = ARGS.defines
 if 'NODRAW' in DEFINES and 'PERFHUD' not in DEFINES:
     DEFINES.append('PERFHUD')          # --nodraw : HUD de mesure inclus
-#   --stage N : une nouvelle partie commence au niveau N (1-7), comme le patch
-#               de tools/nes_trace.py (LDA #$00 en $CB13 -> LDA #N-1)
-START_STAGE = int(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
+# --stage : même modification que tools/nes_trace.py (LDA #$00 en $CB13 -> LDA #N-1)
+START_STAGE = ARGS.stage
 STAGE_DIR = os.path.join(OUTPUT_DIR, 'stage')
 if START_STAGE is not None:
     DEFINES.append('START_STAGE')
@@ -72,7 +80,6 @@ LOAD_ADDRESS = '4000'
 # Fichiers de sortie
 OUTPUT_ROM = os.path.join(OUTPUT_DIR, 'CrisisForce.abs')   # Pour Virtual Jaguar / BigPEmu
 OUTPUT_BIN = os.path.join(OUTPUT_DIR, 'CrisisForce.bin')   # Binaire brut chargé à $4000
-OUTPUT_LST = os.path.join(OUTPUT_DIR, 'CrisisForce.lst')
 OUTPUT_CART = os.path.join(OUTPUT_DIR, 'CrisisForce.j64')  # Cartouche (BigPEmu, cartouches flash)
 CART_SIZE = 0x400000
 
@@ -275,7 +282,7 @@ def generated_up_to_date():
 def recompile():
     """Recompilation du code 6502 de la ROM (tools/recomp6502.py) : nes_code.s, prg.bin,
     chr.bin. Faite si l'un d'eux manque ou est périmé, ou avec --recomp."""
-    if '--recomp' not in sys.argv and generated_up_to_date():
+    if not ARGS.recomp and generated_up_to_date():
         return True
     log('Recompilation du code 6502 (tools/recomp6502.py)...')
     result = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(TOOLS_DIR, 'recomp6502.py')],
@@ -341,7 +348,9 @@ def main():
         return False
 
     if not check_hw_rules():
-        log('Build échoué: accès 68000 non conforme à la RAM / aux registres GPU-DSP', error=True)
+        os.remove(OUTPUT_CART)          # rien d'utilisable après un build refusé
+        os.remove(OUTPUT_ROM)
+        log('Build échoué: contrôle des règles du matériel (voir ci-dessus)', error=True)
         return False
 
     # Afficher la taille

@@ -259,7 +259,8 @@ def compare(jag, ref, what):
             diffs.append(f'palette {i}: {pal[i]:02X} au lieu de {ref["pal"][i]:02X}')
     if jag.rd(jag.nes_oam, 256) != ref['oam']:
         diffs.append('OAM différente')
-    for name, key in (('ppuctrl', 'ctrl'), ('ppumask', 'mask'), ('mirror', 'mirror'), ('irqlatch', 'latch')):
+    for name, key in (('ppuctrl', 'ctrl'), ('ppumask', 'mask'), ('mirror', 'mirror'), ('irqlatch', 'latch'),
+                      ('irqctrl', 'irqctrl'), ('prgswap', 'swap'), ('oamaddr', 'oamaddr')):
         if jag.var(name) != ref[key]:
             diffs.append(f'{name}: {jag.var(name):02X} au lieu de {ref[key]:02X}')
     if [jag.var('prgreg0'), jag.var('prgreg1')] != ref['prg']:

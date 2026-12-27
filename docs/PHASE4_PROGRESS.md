@@ -105,7 +105,7 @@ Référence : MAME, driver `nes`, liste logicielle `crisisf`. La carte exacte y 
 
 - **Cause** : quand le défilement X n'est pas multiple de 8, le morceau de décor de droite est affiché par phrases de 8 pixels. Il dépasse de 1 à 7 pixels à droite de l'image NES et montre des colonnes que le jeu n'a pas encore mises à jour.
 - **Vérification** : avec X = 5, le décor dépassait de 3 pixels. L'image composée par le nouveau compositeur de liste d'objets (`tools/jag_sim.py --gpu --ol`) s'arrêtait à 291 au lieu de 288.
-- **Correctif** : un cache opaque de 8 pixels est placé sur le bord droit, en dernier dans la liste d'objets. Il a la couleur de fond (CLUT 255) et utilise une seule phrase répétée (DWIDTH = 0). Le build `--noedgemask` le désactive pour comparer.
+- **Correctif** : un cache opaque de 8 pixels est placé sur le bord droit, en dernier dans la liste d'objets. Il a la couleur de fond (CLUT 255) et utilise une seule phrase répétée (DWIDTH = 0).
 
 ### Outils
 
@@ -138,7 +138,6 @@ Rappel : sur ce titre, c'est **SELECT (Option sur la manette Jaguar)** qui dépl
 - **Avant** : en mode 320 colonnes (pixel de 4 cycles d'horloge vidéo), l'image NES de 256 pixels n'occupait que 80 % de la largeur, avec des bandes sur les côtés.
 - **Maintenant** : pixel de 5 cycles (`PWIDTH5`). 256 pixels × 5 = 1 280 cycles, exactement la largeur d'un écran Jaguar natif 320×240 (320 × 4). L'image remplit toute la largeur, sans mise à l'échelle approximative : chaque pixel NES a la même largeur, 1,25 pixel Jaguar, proche du rapport de pixel 8:7 de la NES sur un téléviseur. Les 240 lignes NES correspondent aux 240 lignes natives.
 - **Cadrage horizontal** : l'image commence à la première colonne visible des téléviseurs et de BigPEmu (horloge 176 en NTSC, 196 en PAL) et occupe les 1 280 horloges suivantes. (Depuis le vingt-troisième retour, `HDB` et `HDE` tombent sur les bords de l'image et `a_xpos` vaut 0.) L'ancien centrage, (largeur − 1 280) / 10, laissait une bande de fond d'environ 2 pixels à gauche dans BigPEmu.
-- **Ancien affichage** : `python build.py --pillarbox` (image centrée avec bordures).
 
 ## Commandes
 
@@ -287,7 +286,7 @@ Voir « Cadrage horizontal » ci-dessus. Piège rencontré : **rmac évalue les 
 - **Recompilateur** :
   - vivacité des drapeaux sensible au contexte des appels : résumé par routine `f(R) = A | (R & B)`. Un drapeau vivant au retour d'un seul appelant n'est plus préservé avant tous les autres appels ;
   - nombre de `move.w sr,-(sp)` : 1312 → 141 ; nombre de conversions par table : 576 → 191 ;
-  - INC / DEC / INX… qui doivent garder la retenue (dans X) : table `rt_inc_tab` / `rt_dec_tab` (un `move` ne touche pas X) au lieu d'une sauvegarde du SR ;
+  - INC / DEC / INX… qui doivent garder la retenue (dans X) : table (remplacée depuis par une mise de côté de X) au lieu d'une sauvegarde du SR ;
   - BCC / BCS avec la retenue seulement dans C : branchement direct, retenue connue sur chaque chemin.
 - **Runtime** :
   - `rt_dispatch_lookup` : cache direct de 256 entrées devant la recherche dichotomique ;
@@ -422,7 +421,7 @@ Audit du code par rapport au skill mis à jour (`D:\source_codes\atari-jaguar-ga
 
 **GPU (pipeline) :**
 - **`tools/risc_cycles.py` :** exécute le vrai code GPU sur une partie simulée (`jrisc` + `jag_sim`), puis rejoue la trace avec les règles d'attente du skill (opérande, drapeaux, port d'écriture, store indexé, saut pris, load externe, bus) et donne les cycles par étiquette.
-- **`tools/gpu_regress.py` :** empreinte des plans et calques après chaque rendu, comparée au bit près entre deux builds. Builds de référence : `--norowsig` (sans signature) et `--oldtile` (boucle des tuiles d'origine).
+- **`tools/gpu_regress.py` :** empreinte des plans et calques après chaque rendu, comparée au bit près entre deux builds. (Les builds de référence `--norowsig` et `--oldtile` ont été retirés depuis : comparer avec le build d'avant la retouche.)
 - **Signature de rangée (`bg_rowsig`, 64 octets par rangée de plan) :** octets de tuiles, attributs, 4 banques CHR du décor et colonnes rendues. Une rangée inchangée et déjà couverte n'est plus vérifiée tuile par tuile.
 - **Comparaison de signature déroulée :** cumul des écarts par `xor` et `or`, deux jeux de registres en alternance, pas de saut par long.
 - **Boucle des tuiles :** invariants de rangée sortis de la boucle, lectures externes lancées en premier.
@@ -720,6 +719,14 @@ Images de jeu sur 600 champs (jagrun NTSC, mêmes scènes que ci-dessus) :
 
 **Vérifications :** nouveau test `tools/ol_test.py` (bandes, miroirs et sprites au hasard, image affichée comparée au calcul direct) ; ancienne routine 68000 contre `gpu_ol` : 600 listes au hasard identiques ; ancien `gpu.s` contre nouveau : pixels identiques sur 36 images au hasard et 100 images en jeu ; `recomp_test` (niveaux 1 à 7, `--2p`) à 0 échec ; `sound_test` à 0 écart ; `jagrun_stages` niveaux 1 à 7 en NTSC et PAL sans erreur ni piège ; 1800 champs par niveau et une partie à deux joueurs sans erreur ; introduction identique à la version précédente aux mêmes instants ; JagMCP (PAL), niveau 3 : 11 images de jeu perdues sur 900 champs, aucune image sautée par le GPU.
 
+## Vingt-septième retour : audit du dépôt
+
+- **Hauteur des bruitages :** le jeu écrit `$C0` dans `$4017` (séquenceur à 5 pas : 96 demi-trames et 192 quarts de trame par seconde), mais le DSP restait à 4 pas (120 et 240). Les glissements des bruitages allaient 25 % trop vite. La batterie, jouée au rythme du pilote son, garde 240 pas par seconde. `dsp_test.py` contrôle maintenant ces cadences : l'ancien code échoue, le nouveau passe.
+- **Build :** une option inconnue ou un niveau hors de 1-7 arrête `build.py` ; `capstone` est obligatoire ; un build refusé par `check_hw_rules` ne laisse ni `.j64` ni `.abs`.
+- **Tests :** `recomp_test` compare aussi `irqctrl`, `prgswap` et `oamaddr` ; `jag_sim` ne s'arrête plus entre un calcul et la lecture de ses drapeaux par un branchement ou un `move sr` (3 plantages sur 24 démarrages avant, 0 après) ; `jagrun_stages` et `mame_stages` refont la cartouche normale à la fin, et `jagrun_stages` ne fait de captures qu'avec `--snaps`.
+- **Retirés :** `gpu_test.py` (faire `jag_sim.py 600 image.png`), `jag_sim.screen()`, `docs/history/`, les options `--oldtile`, `--norowsig`, `--noraster`, `--noedgemask` et `--pillarbox`, la variable `a_xpos` (toujours 0 : 8 octets de RAM GPU rendus), du code inutilisé.
+- **Dessin du GPU :** rendus identiques au bit près avant et après (`gpu_regress`, niveaux 3 et 5) ; `ol_test` à 0 écart.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
@@ -727,4 +734,4 @@ Images de jeu sur 600 champs (jagrun NTSC, mêmes scènes que ci-dessus) :
 3. **Mode 2 joueurs** avec deux manettes.
 4. **Retard restant en NTSC** (0 à 10 % des images de jeu dans les scènes chargées, niveau 3 au pire) ; pistes : `hle_sprites`, `hle_vflush`, copie de l'OAM.
 
-*Document mis à jour : 2026-12-26*
+*Document mis à jour : 2026-12-27*

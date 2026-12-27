@@ -6,13 +6,13 @@ Unicorn (68000), pour déboguer l'intégration sans émulateur Jaguar :
   - l'interruption vidéo est injectée toutes les ~INSNS_PER_FRAME instructions
     (cadre d'exception 68000 + vecteur LEVEL0) si le masque du SR le permet,
     avec INT1 indiquant la source (bit 0 = VI, bit 3 = PIT) ;
-  - le GPU est simulé : quand gpu_busy passe à 1, le rendu (décor + sprites)
-    est fait en Python à partir de l'instantané, puis gpu_busy repasse à 0 ;
+  - le GPU : avec --gpu, le vrai gpu.s tourne dans jrisc.py ; sinon rien n'est
+    dessiné (gpu_busy repasse à 0), sauf aux dernières images si un PNG est demandé ;
   - les manettes renvoient « aucun bouton » (le build --autotest les simule).
 
 Les adresses des symboles viennent de la carte de rln (build.py -> -m).
 
-Usage : python jag_sim.py [frames] [png de sortie]
+Usage : python jag_sim.py [frames] [png de sortie] [--gpu]
 """
 
 import os
@@ -25,7 +25,6 @@ from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UcError, UC_HOOK_CODE,
 from unicorn.m68k_const import *
 
 from check_hw_rules import symbols
-from nes_probe import NES_RGB
 from jrisc import JRisc
 
 
@@ -203,6 +202,13 @@ class Sim:
         uc = self.uc
         try:
             uc.emu_start(self.pc, 0xFFFFFFFF, count=count)
+            # Arrêté entre un calcul et la lecture de ses drapeaux, Unicorn rend un SR faux :
+            # Bcc, Scc, DBcc et move sr sont exécutés avant de rendre la main
+            while True:
+                op = self.r16(uc.reg_read(UC_M68K_REG_PC))
+                if not (0x6200 <= op < 0x7000 or op & 0xF0C0 == 0x50C0 or op & 0xFFC0 == 0x40C0):
+                    break
+                uc.emu_start(uc.reg_read(UC_M68K_REG_PC), 0xFFFFFFFF, count=1)
         except UcError as ex:
             pc = uc.reg_read(UC_M68K_REG_PC)
             raise RuntimeError(f'exception 68000 {ex} en ${pc:06X}')
@@ -248,7 +254,7 @@ class Sim:
             self.w32(busy, 0)
         self.interrupt(0x0001)
 
-    # ---------- rendu GPU simulé (même algorithme que gpu.s) ----------
+    # ---------- rendu par le vrai code GPU ----------
     def gpu_render(self):
         s = self.syms
         if getattr(self, 'real_gpu', False):
@@ -269,71 +275,13 @@ class Sim:
             if self.gpu_log:
                 print('écritures GPU hors zone :', [hex(a) for a in self.gpu_log[:5]])
                 self.gpu_log.clear()
-        regs = self.rd(s['snap_regs'], 72)
-        ctrl = regs[32]
-        chrptr = struct.unpack('>8L', regs[40:72])
-        vram = self.rd(s['snap_vram'], 2048)
-        oam = self.rd(s['snap_oam'], 256)
-        self.last = (regs, vram, oam, chrptr)
-
-    def screen(self):
-        """Image NES reconstruite depuis le dernier instantané (contrôle visuel)"""
-        regs, vram, oam, chrptr = self.last
-        pal = regs[:32]
-        ctrl, mask, sx, sy, mirror = regs[32], regs[33], regs[34], regs[35], regs[36]
-        chr_mem = {}
-
-        def chr_byte(addr):
-            p = chrptr[addr >> 10] + (addr & 0x3FF)
-            return self.rd(p, 1)[0]
-
-        img = Image.new('RGB', (256, 240), NES_RGB[pal[0] & 0x3F])
-        px = img.load()
-        bgtab = 0x1000 if ctrl & 0x10 else 0
-        if mask & 8:
-            for y in range(240):
-                ly = (sy + y + ((ctrl >> 1) & 1) * 240) % 480
-                ny, ty = ly // 240, ly % 240
-                for x in range(256):
-                    lx = (sx + x + (ctrl & 1) * 256) % 512
-                    nx, tx = lx // 256, lx % 256
-                    phys = {0: nx, 1: ny, 2: 0, 3: 1}[mirror]
-                    base = phys * 1024
-                    tile = vram[base + (ty // 8) * 32 + tx // 8]
-                    attr = vram[base + 0x3C0 + (ty // 32) * 8 + tx // 32]
-                    p = (attr >> ((((ty // 8) & 2) << 1) | ((tx // 8) & 2))) & 3
-                    a = bgtab + tile * 16 + (ty & 7)
-                    b0, b1 = chr_byte(a), chr_byte(a + 8)
-                    c = ((b0 >> (7 - (tx & 7))) & 1) | (((b1 >> (7 - (tx & 7))) & 1) << 1)
-                    if c:
-                        px[x, y] = NES_RGB[pal[p * 4 + c] & 0x3F]
-        if mask & 0x10:
-            for i in range(63, -1, -1):
-                y, t, at, x = oam[i * 4:i * 4 + 4]
-                if y >= 0xEF:
-                    continue
-                h = 16 if ctrl & 0x20 else 8
-                for r in range(h):
-                    sr_ = h - 1 - r if at & 0x80 else r
-                    if h == 16:
-                        a = (t & 1) * 0x1000 + ((t & 0xFE) + (sr_ >> 3)) * 16 + (sr_ & 7)
-                    else:
-                        a = (0x1000 if ctrl & 8 else 0) + t * 16 + sr_
-                    b0, b1 = chr_byte(a), chr_byte(a + 8)
-                    for c in range(8):
-                        bit = c if at & 0x40 else 7 - c
-                        v = ((b0 >> bit) & 1) | (((b1 >> bit) & 1) << 1)
-                        xx, yy = x + c, y + 1 + r
-                        if v and xx < 256 and yy < 240:
-                            px[xx, yy] = NES_RGB[pal[16 + (at & 3) * 4 + v] & 0x3F]
-        return img
 
 
 def compose_ol(sim, width=320):
     """
     Image affichée par l'Object Processor : liste d'objets réelle (ObjectList),
     bitmaps 8 bpp rendus par le GPU, CLUT et couleur de fond de Tom. Lignes NES
-    0-239 (VC = a_ypos + 2*y), x = XPOS - (a_xpos - 32) : l'image NES est en
+    0-239 (VC = a_ypos + 2*y), x = XPOS + 32 : l'image NES est en
     32..287, bordures comprises.
     """
     s = sim.syms
@@ -376,7 +324,7 @@ def compose_ol(sim, width=320):
                 row = (vc - ypos) // 2
                 if ypos <= vc and row < height:
                     line = sim.rd(data + row * dwidth * 8, iwidth * 8)
-                    x0 = xpos - sim.r16(s['a_xpos']) + 32
+                    x0 = xpos + 32
                     for i in range(firstpix, iwidth * 8):
                         c = line[i]
                         x = x0 + i - firstpix
@@ -400,6 +348,7 @@ def main():
     rt = syms['rt_vars']
     ram = syms['nes_ram']
     for f in range(frames):
+        sim.real_gpu |= bool(out) and f >= frames - 6      # l'image demande un vrai rendu
         sim.step_frame()
         err = sim.r16(rt + 58)
         if err:
@@ -409,11 +358,8 @@ def main():
             print(f'frame {f}: pc ${sim.pc:06X} vbl={sim.r32(rt + 72)} ctrl=${sim.rd(rt + 26, 1)[0]:02X} '
                   f'mask=${sim.rd(rt + 27, 1)[0]:02X} stage=${sim.rd(ram + 0x59, 1)[0]:02X} '
                   f'etat=${sim.rd(ram + 0x4E, 1)[0]:02X} apu={sim.r32(rt + 64)}', flush=True)
-    if out and '--ol' in sys.argv:
+    if out and not err:       # après une erreur, rien n'a été dessiné
         compose_ol(sim).resize((640, 480), Image.NEAREST).save(out)
-        print('image (liste d\'objets) :', out)
-    elif out and hasattr(sim, 'last'):
-        sim.screen().resize((512, 480), Image.NEAREST).save(out)
         print('image :', out)
     if err:
         sys.exit(1)

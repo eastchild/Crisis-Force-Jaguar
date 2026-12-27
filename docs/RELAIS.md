@@ -1,6 +1,6 @@
-# Relais : état du projet au 2026-12-26
+# Relais : état du projet au 2026-12-27
 
-Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-sixième retour »).
+Pour reprendre le travail sans relire tout l'historique. Le détail de chaque étape est dans `PHASE4_PROGRESS.md` (la dernière : « Vingt-septième retour »).
 
 ## Où on en est
 
@@ -12,6 +12,7 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 - Dans l'introduction seulement, les gros sprites passent devant les petits (`.lintro` dans `nes_hle.s`). Coût en NTSC (JagMCP, 3000 images) : 2164 images affichées contre 2172 avant, surtout dans la scène des ennemis.
 - Liste d'objets : écrite par le GPU à la fin de chaque rendu (`gpu_ol`), et non plus par le 68000. Elle est donc prête dès que l'image l'est.
 - Son : deux voies de plus que la NES, la musique et les bruitages ne se coupent plus (`_sound_patches` dans `rom_patches.py`, registres fictifs `$4018`-`$401C`, `dsp.s`). Deux bruitages en même temps se coupent toujours, selon la priorité du jeu.
+- Glissements et enveloppes des bruitages : corrigés le 2026-12-27 (25 % trop rapides avant), à réécouter.
 - Derniers contrôles : `recomp_test` à 0 échec, `ol_test` et `sound_test` à 0 écart, `jagrun_stages` niveaux 1 à 7 sans erreur en NTSC et PAL. Cette version n'a pas été essayée dans l'interface de jagemu, Virtual Jaguar ni BigPEmu.
 
 ## À faire
@@ -24,8 +25,7 @@ Pour reprendre le travail sans relire tout l'historique. Le détail de chaque é
 ## Pièges à connaître
 
 - **Ordre NMI / IRQ :** la première IRQ d'une image ne doit jamais passer avant la remise en place du défilement et des banques CHR par le NMI. Elle reste masquée de `hle_nmi_cli` (`$EB08`) à la fin de `hle_chr_all` (`$EBBB`). Sinon, des lettres remplacent les visages.
-- **RAM du GPU presque pleine :** 44 octets libres (24 avec `--perfhud`, 4 avec `--jagdebug`). `build.py` échoue si elle déborde.
-- **`jag_sim`** peut planter au démarrage (exception 68000, environ une fois sur dix selon l'instant des interruptions) : Unicorn rend un registre d'état faux quand il s'arrête entre une comparaison et son saut. Ce n'est pas un bug du jeu.
+- **RAM du GPU presque pleine :** 52 octets libres (32 avec `--perfhud`, 12 avec `--jagdebug`). `build.py` échoue si elle déborde.
 - **Registres :** le code 68000 interruptible (`hle_*`) garde a2, a4, a5 et a6 au contexte 6502. Une IRQ les reprend ; un oubli a déjà figé le jeu.
 - **NMI en retard :** en jeu, le NMI ne part jamais par-dessus un autre, une IRQ ou un tour du pilote son (fin de `jag_int`) ; sinon le pilote son est corrompu et le jeu se fige. Il part au plus tard `NMI_LATE_MAX` lignes après la VBL. Dans les autres scènes, le NMI abrégé de la NES (`$24` ≠ 0) reste, et son image n'est pas affichée (`nmi_late`).
 - **FIRSTPIX :** l'OP ignore le bit 0 sans mise à l'échelle.
@@ -49,11 +49,13 @@ Il faut la ROM d'origine (`CRISIS_FORCE_ROM`, dossier du projet ou dossier paren
 | Code recompilé contre la NES | `python tools/recomp_test.py 900 [niveau]`, avec `--2p`, `--options` ou `--interp` |
 | Liste d'objets écrite par le GPU | `python tools/ol_test.py`, après `python build.py` |
 | Son : musique et bruitages indépendants | `python tools/sound_test.py` |
+| Son : cadences du DSP | `python tools/dsp_test.py`, après `python build.py` |
+| Dessin du GPU, à chaque retouche de `gpu.s` | `python build.py --autotest --stage 5` puis `python tools/gpu_regress.py 700 avant.txt` ; pareil après la retouche avec `apres.txt` ; puis `python tools/gpu_regress.py --cmp avant.txt apres.txt`. À la fin : effacer les deux fichiers et refaire `python build.py` |
 | Son de la console en WAV | `jagrun --frames 1500 --wav son.wav output/CrisisForce.j64` (jaguar-tools), après `python build.py --autotest --stage 1` |
 | Tous les niveaux, NTSC et PAL | `python tools/jagrun_stages.py` |
 | Contrôle dans MAME | `python tools/mame_stages.py 1,2,5` |
 
-- `jagrun_stages` et `mame_stages` laissent une cartouche de test dans `output/` : refaire `python build.py` ensuite.
+- `jagrun_stages` et `mame_stages` refont la cartouche normale à la fin.
 - Pour lancer plusieurs tests à la fois, copier le projet dans des dossiers séparés : ils écrivent tous dans `output/`.
 
 ## Refaire la comparaison avec la NES

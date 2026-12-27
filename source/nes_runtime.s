@@ -37,18 +37,15 @@ rt_padstrobe    equ 37
 rt_pad          equ 38          ; .b état manette 1 (bit 0 = A ... bit 7 = Droite)
 rt_irqlatch     equ 39
 rt_irqctrl      equ 40
-rt_sp0count     equ 41          ; lectures de $2002 depuis le VBL (sprite 0 simulé)
 rt_chrbank      equ 42          ; 8 mots : banques CHR de 1 Ko
 rt_error        equ 58          ; .w code d'erreur (0 = aucune)
 rt_erraddr      equ 60          ; .l adresse 6502 / 68000 fautive
 rt_apuwrites    equ 64          ; .l compteur d'écritures APU
-rt_apuevent     equ 68          ; .l bits : registre APU écrit depuis la dernière lecture DSP
 rt_frame        equ 72          ; .l compteur de frames (VBL)
 rt_innmi        equ 76          ; .b profondeur d'imbrication du NMI
 rt_padshift2    equ 77
 rt_pad2         equ 78
 rt_ip           equ 80          ; .b drapeaux 6502 (P) pendant l'interprétation
-rt_idepth       equ 82          ; .w profondeur d'appels interprétés
 rt_interp_count equ 84          ; .l entrées dans l'interpréteur (diagnostic)
 rt_forceip      equ 88          ; .b banc de test : tout interpréter
 rt_t            equ 90          ; .w registre t de la PPU (défilement / nametable)
@@ -69,7 +66,6 @@ RT_VARS_SIZE    equ 120
 ;; Codes d'erreur (rt_error)
 RTE_GEN         equ 2           ; instruction non traduite
 RTE_BRK         equ 4
-RTE_DISPATCH    equ 5           ; cible de saut dynamique inconnue
 
     .text
 
@@ -1216,41 +1212,6 @@ rt_ccr_nc2x:
 rt_ccr_x2c:
     dc.b    $00,$00,$02,$02,$04,$04,$06,$06,$08,$08,$0A,$0A,$0C,$0C,$0E,$0E
     dc.b    $11,$11,$13,$13,$15,$15,$17,$17,$19,$19,$1B,$1B,$1D,$1D,$1F,$1F
-;; INC / DEC (INX...) qui conservent X (retenue 6502) : résultat = table[valeur]
-rt_inc_tab:
-    dc.b    $01,$02,$03,$04,$05,$06,$07,$08,$09,$0A,$0B,$0C,$0D,$0E,$0F,$10
-    dc.b    $11,$12,$13,$14,$15,$16,$17,$18,$19,$1A,$1B,$1C,$1D,$1E,$1F,$20
-    dc.b    $21,$22,$23,$24,$25,$26,$27,$28,$29,$2A,$2B,$2C,$2D,$2E,$2F,$30
-    dc.b    $31,$32,$33,$34,$35,$36,$37,$38,$39,$3A,$3B,$3C,$3D,$3E,$3F,$40
-    dc.b    $41,$42,$43,$44,$45,$46,$47,$48,$49,$4A,$4B,$4C,$4D,$4E,$4F,$50
-    dc.b    $51,$52,$53,$54,$55,$56,$57,$58,$59,$5A,$5B,$5C,$5D,$5E,$5F,$60
-    dc.b    $61,$62,$63,$64,$65,$66,$67,$68,$69,$6A,$6B,$6C,$6D,$6E,$6F,$70
-    dc.b    $71,$72,$73,$74,$75,$76,$77,$78,$79,$7A,$7B,$7C,$7D,$7E,$7F,$80
-    dc.b    $81,$82,$83,$84,$85,$86,$87,$88,$89,$8A,$8B,$8C,$8D,$8E,$8F,$90
-    dc.b    $91,$92,$93,$94,$95,$96,$97,$98,$99,$9A,$9B,$9C,$9D,$9E,$9F,$A0
-    dc.b    $A1,$A2,$A3,$A4,$A5,$A6,$A7,$A8,$A9,$AA,$AB,$AC,$AD,$AE,$AF,$B0
-    dc.b    $B1,$B2,$B3,$B4,$B5,$B6,$B7,$B8,$B9,$BA,$BB,$BC,$BD,$BE,$BF,$C0
-    dc.b    $C1,$C2,$C3,$C4,$C5,$C6,$C7,$C8,$C9,$CA,$CB,$CC,$CD,$CE,$CF,$D0
-    dc.b    $D1,$D2,$D3,$D4,$D5,$D6,$D7,$D8,$D9,$DA,$DB,$DC,$DD,$DE,$DF,$E0
-    dc.b    $E1,$E2,$E3,$E4,$E5,$E6,$E7,$E8,$E9,$EA,$EB,$EC,$ED,$EE,$EF,$F0
-    dc.b    $F1,$F2,$F3,$F4,$F5,$F6,$F7,$F8,$F9,$FA,$FB,$FC,$FD,$FE,$FF,$00
-rt_dec_tab:
-    dc.b    $FF,$00,$01,$02,$03,$04,$05,$06,$07,$08,$09,$0A,$0B,$0C,$0D,$0E
-    dc.b    $0F,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$1A,$1B,$1C,$1D,$1E
-    dc.b    $1F,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$2A,$2B,$2C,$2D,$2E
-    dc.b    $2F,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$3A,$3B,$3C,$3D,$3E
-    dc.b    $3F,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$4A,$4B,$4C,$4D,$4E
-    dc.b    $4F,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$5A,$5B,$5C,$5D,$5E
-    dc.b    $5F,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$6A,$6B,$6C,$6D,$6E
-    dc.b    $6F,$70,$71,$72,$73,$74,$75,$76,$77,$78,$79,$7A,$7B,$7C,$7D,$7E
-    dc.b    $7F,$80,$81,$82,$83,$84,$85,$86,$87,$88,$89,$8A,$8B,$8C,$8D,$8E
-    dc.b    $8F,$90,$91,$92,$93,$94,$95,$96,$97,$98,$99,$9A,$9B,$9C,$9D,$9E
-    dc.b    $9F,$A0,$A1,$A2,$A3,$A4,$A5,$A6,$A7,$A8,$A9,$AA,$AB,$AC,$AD,$AE
-    dc.b    $AF,$B0,$B1,$B2,$B3,$B4,$B5,$B6,$B7,$B8,$B9,$BA,$BB,$BC,$BD,$BE
-    dc.b    $BF,$C0,$C1,$C2,$C3,$C4,$C5,$C6,$C7,$C8,$C9,$CA,$CB,$CC,$CD,$CE
-    dc.b    $CF,$D0,$D1,$D2,$D3,$D4,$D5,$D6,$D7,$D8,$D9,$DA,$DB,$DC,$DD,$DE
-    dc.b    $DF,$E0,$E1,$E2,$E3,$E4,$E5,$E6,$E7,$E8,$E9,$EA,$EB,$EC,$ED,$EE
-    dc.b    $EF,$F0,$F1,$F2,$F3,$F4,$F5,$F6,$F7,$F8,$F9,$FA,$FB,$FC,$FD,$FE
 
 ;; ROM NES
     .long

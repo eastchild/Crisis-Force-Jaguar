@@ -2,6 +2,10 @@
 """
 Test du synthé APU du DSP (source/dsp.s) dans l'émulateur RISC (jrisc.py).
 
+Sans argument : contrôle du séquenceur (sweep, enveloppe, batterie) contre les
+cadences de la NES après $4017 = $C0, code de sortie 1 en cas d'écart.
+Avec une durée, le son d'une partie est aussi produit :
+
 1. La ROM est exécutée par py65 (nes_probe.py) ; chaque écriture APU est
    relevée avec son cycle CPU.
 2. Le code DSP est extrait de output/CrisisForce.bin (build.py) et exécuté :
@@ -9,7 +13,7 @@ Test du synthé APU du DSP (source/dsp.s) dans l'émulateur RISC (jrisc.py).
    rt_wr_apu), l'interruption I2S est déclenchée à 25 971 Hz.
 3. Les échantillons écrits dans L_I2S forment assets/sound_preview/dsp_*.wav.
 
-Usage : python dsp_test.py [secondes] [niveau]
+Usage : python dsp_test.py [secondes] [niveau]     (après python build.py)
 """
 
 import os
@@ -83,41 +87,26 @@ def replay_writes(path, t0, t1):
     return writes
 
 
-def main():
-    replay = None
-    if '--replay' in sys.argv:
-        i = sys.argv.index('--replay')
-        replay = (sys.argv[i + 1], float(sys.argv[i + 2]), float(sys.argv[i + 3]))
-        del sys.argv[i:i + 4]
-    seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 5.0
-    stage = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    if replay:
-        seconds = replay[2] - replay[1]
+def load_dsp():
+    """-> (symboles, mémoire avec le programme et le code DSP, DSP prêt à démarrer)"""
     syms = symbols()
     image = open(os.path.join(OUT, 'CrisisForce.bin'), 'rb').read()
     mem = Memory()
     mem.data[LOAD:LOAD + len(image)] = image
     code = image[syms['DSPCode'] - LOAD:syms['DSPCodeEnd'] - LOAD]
     mem.data[D_RAM:D_RAM + len(code)] = code
-    out = []
-    mem.write_hooks[L_I2S] = lambda v: out.append(v)
-
-    print('Capture des écritures APU (py65)...', flush=True)
-    writes = replay_writes(*replay) if replay else capture_writes(seconds, stage)
-    # Trace des voies au moment du mixage (pulse1+2, triangle, bruit, DMC)
-    mix_pc = syms.get('dsp_dmc_done')
-    chans = []
-    print(f'  {len(writes)} écritures', flush=True)
-
     dsp = JRisc(mem, D_RAM, D_FLAGS)
     dsp.pc = syms['dsp_start']
-    ring, ring_wr = syms['dsp_ring'], syms['dsp_ring_wr']
+    return syms, mem, dsp
+
+
+def synth(syms, mem, dsp, writes, nsamples, on_mix=None):
+    """Fait tourner le DSP avec les écritures (temps, adresse, valeur) ; rend la main à chaque échantillon"""
+    ring, ring_wr, mix_pc = syms['dsp_ring'], syms['dsp_ring_wr'], syms.get('dsp_dmc_done')
     wi = 0
-    nsamples = int(seconds * RATE)
     for i in range(nsamples):
-        t = i / RATE
         # écritures du 68000 arrivées avant cet échantillon
-        while wi < len(writes) and writes[wi][0] <= t:
+        while wi < len(writes) and writes[wi][0] <= i / RATE:
             _, a, v = writes[wi]
             idx = mem.r32(ring_wr) & 63
             mem.w32(ring + idx * 4, ((a - 0x4000) << 8) | v)
@@ -128,19 +117,74 @@ def main():
         # interruption I2S (hors créneau de saut retardé)
         while dsp.delay is not None:
             dsp.step()
-        n_before = len(out)
         if dsp.interrupt(1):
             guard = 0
             while dsp.imask and guard < 5000:
-                if dsp.pc == mix_pc:
-                    r = dsp.bank
-                    chans.append((r[16], r[19], r[23], r[8]))
+                if on_mix and dsp.pc == mix_pc:
+                    on_mix(dsp.bank)
                 dsp.step()
                 guard += 1
             if guard >= 5000:
                 sys.exit(f'ISR bloquée en ${dsp.pc:06X}')
+        yield i
+
+
+def check_sequencer():
+    """Une demi-seconde après $4017 = $C0 (5 pas) : 48 demi-trames, 96 quarts de trame ;
+    la batterie, jouée par le pilote son, garde 240 pas par seconde. -> réussi"""
+    syms, mem, dsp = load_dsp()
+    writes = [(0, a, v) for a, v in (
+        (0x4017, 0xC0), (0x4015, 0x0F),
+        (0x4000, 0x07), (0x4003, 0x08),                                      # enveloppe : -1 tous les 8 quarts
+        (0x4018, 0x30), (0x4019, 0x87), (0x401A, 0x00), (0x401B, 0x0A),      # sweep : T += T >> 7
+        (0x401C, 5))]                                                        # batterie : 8 notes de 4 pas
+    vol = syms['dsp_params'] + 4 * 23       # P_DRUMVOL
+    heard = 0
+    for i in synth(syms, mem, dsp, writes, int(RATE / 2)):
+        if mem.r32(vol):
+            heard = i
+    timer = mem.r32(syms['dsp_ch_p3'] + 4 * 8)            # C_TIMER
+    decay = mem.r32(syms['dsp_ch_p1'] + 4 * 7)            # C_EDECAY
+    t, halves = 0x200, 0
+    while t < timer:
+        t, halves = t + (t >> 7), halves + 1
+    ok = True
+    for name, got, want, tol in (('sweep (demi-trames)', halves, 48, 1),
+                                 ('enveloppe', decay, 3.5, 0.5),
+                                 ('batterie (pas)', heard / 108, 33, 1.5)):
+        good = abs(got - want) <= tol
+        ok &= good
+        print(f'{name} : {got:.4g}, attendu {want} à {tol} près : {"correct" if good else "ÉCART"}')
+    return ok
+
+
+def main():
+    ok = check_sequencer()
+    if len(sys.argv) == 1:
+        sys.exit(not ok)
+    replay = None
+    if '--replay' in sys.argv:
+        i = sys.argv.index('--replay')
+        replay = (sys.argv[i + 1], float(sys.argv[i + 2]), float(sys.argv[i + 3]))
+        del sys.argv[i:i + 4]
+    seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 5.0
+    stage = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    if replay:
+        seconds = replay[2] - replay[1]
+    syms, mem, dsp = load_dsp()
+    out = []
+    mem.write_hooks[L_I2S] = lambda v: out.append(v)
+
+    print('Capture des écritures APU (py65)...', flush=True)
+    writes = replay_writes(*replay) if replay else capture_writes(seconds, stage)
+    # Trace des voies au moment du mixage (pulse1+2, triangle, bruit, DMC)
+    chans = []
+    print(f'  {len(writes)} écritures', flush=True)
+
+    for i in synth(syms, mem, dsp, writes, int(seconds * RATE),
+                   lambda r: chans.append((r[16], r[19], r[23], r[8]))):
         if i % int(RATE) == 0:
-            print(f'  {t:.0f} s : {len(out)} échantillons, pc ${dsp.pc:06X}', flush=True)
+            print(f'  {i / RATE:.0f} s : {len(out)} échantillons, pc ${dsp.pc:06X}', flush=True)
     samples = [struct.unpack('>h', struct.pack('>H', v & 0xFFFF))[0] for v in out]
     os.makedirs(PREVIEW, exist_ok=True)
     path = os.path.join(PREVIEW, 'dsp_replay.wav' if replay else f'dsp_stage{stage}.wav')
@@ -160,6 +204,7 @@ def main():
         print(f'voies -> {path}')
     params = [mem.r32(syms['dsp_params'] + 4 * k) for k in range(19)]
     print('dsp_params', [hex(p) for p in params])
+    sys.exit(not ok)
 
 
 if __name__ == '__main__':

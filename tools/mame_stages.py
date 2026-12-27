@@ -13,6 +13,7 @@ tools/jagmcp_run.py (JagMCP).
   python mame_stages.py [niveaux, ex. 1,2,5] [images] [--snaps=dossier]
 
 --snaps : garde la dernière capture de chaque niveau (dossier/stageN.png).
+Dossier hors de output/, que build.py vide.
 
 Variables : MAME (mame.exe), MAME_ROMS (dossier des ROM du BIOS Jaguar).
 """
@@ -94,11 +95,14 @@ def main():
     frames = int(args[1]) if len(args) > 1 else 3000
     keep = next((a[8:] for a in sys.argv[1:] if a.startswith('--snaps=')), None)
     failed = False
-    with tempfile.TemporaryDirectory() as tmp:
-        for st in stages:
-            text, ok = run_stage(st, frames, tmp, keep)
-            print(text, flush=True)
-            failed |= not ok
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            for st in stages:
+                text, ok = run_stage(st, frames, tmp, keep)
+                print(text, flush=True)
+                failed |= not ok
+    finally:            # la cartouche de test ne reste pas dans output/
+        subprocess.run([sys.executable, os.path.join(PROJECT_DIR, 'build.py')], check=True)
     sys.exit(failed)
 
 

@@ -281,25 +281,23 @@ def main():
     faults = []
     try:
         import capstone  # noqa: F401
-        have_cs = True
     except ImportError:
-        have_cs = False
-        print('check_hw_rules : capstone absent (pip install capstone), contrôle 68000 sauté')
-    if have_cs:
-        addrs = sorted((a, n) for n, a in syms.items() if not n.startswith('.'))
-        keys = [a for a, _ in addrs]
+        print('check_hw_rules : capstone absent (pip install capstone), contrôle 68000 impossible')
+        return 1
+    addrs = sorted((a, n) for n, a in syms.items() if not n.startswith('.'))
+    keys = [a for a, _ in addrs]
 
-        def near(a):
-            i = bisect.bisect_right(keys, a) - 1
-            return f'{addrs[i][1]}+${a - addrs[i][0]:X}' if i >= 0 else '?'
+    def near(a):
+        i = bisect.bisect_right(keys, a) - 1
+        return f'{addrs[i][1]}+${a - addrs[i][0]:X}' if i >= 0 else '?'
 
-        image = open(os.path.join(out, 'CrisisForce.bin'), 'rb').read()
-        for lo, hi in ((syms['Start'], syms['SetOlpCode']), (syms['DSPCodeEnd'], syms['_TEXT_E'])):
-            faults += check_68k(image, 0x4000, lo, hi, near)
-        boot = os.path.join(out, 'boot.bin')
-        if os.path.exists(boot):
-            b = open(boot, 'rb').read()
-            faults += check_68k(b, 0x802000, 0x802000, 0x802000 + len(b), lambda a: 'boot', stop_at_jmp=True)
+    image = open(os.path.join(out, 'CrisisForce.bin'), 'rb').read()
+    for lo, hi in ((syms['Start'], syms['SetOlpCode']), (syms['DSPCodeEnd'], syms['_TEXT_E'])):
+        faults += check_68k(image, 0x4000, lo, hi, near)
+    boot = os.path.join(out, 'boot.bin')
+    if os.path.exists(boot):
+        b = open(boot, 'rb').read()
+        faults += check_68k(b, 0x802000, 0x802000, 0x802000 + len(b), lambda a: 'boot', stop_at_jmp=True)
     for a, text, where in faults:
         print(f'  68000 ${a:06X} ({where}) : {text}')
     risc = []
