@@ -218,7 +218,6 @@ class Recompiler:
         tp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'irq_code.json')
         self.irq_code = set(json.load(open(tp))) if os.path.exists(tp) else set()
         self.warnings = []
-        self.dyn_targets = defaultdict(set)    # banque -> adresses cibles de sauts dynamiques
 
     # ---------------- lecture ROM ----------------
     def rom_byte(self, bank, addr):
@@ -230,12 +229,15 @@ class Recompiler:
             return FIXED_E000
         if addr >= 0xC000:
             return FIXED_C000
-        if addr >= 0x8000 and cur_pc >= 0x8000 and slot_of(addr) == slot_of(cur_pc):
-            return cur_bank
+        if addr >= 0x8000 and 0x8000 <= cur_pc < 0xC000:
+            # Le jeu commute toujours $8000 et $A000 ensemble : banques N (paire) et N + 1
+            return cur_bank if slot_of(addr) == slot_of(cur_pc) else cur_bank ^ 1
         return None
 
     def decode(self, bank, pc):
-        raw = [self.rom_byte(bank, pc + i) for i in range(3)]
+        # Une instruction à cheval sur deux fenêtres finit dans la banque suivante
+        banks = [self.bank_for(bank, pc, pc + i) for i in range(3)]
+        raw = [self.rom_byte(bank if b is None else b, pc + i) for i, b in enumerate(banks)]
         if raw[0] not in OPTABLE:
             return None
         return Insn(bank, pc, raw)
@@ -410,6 +412,11 @@ class Recompiler:
                 nb = self.bank_for(ins.bank, ins.pc, nxt)
                 if nb is not None and (nb, nxt) in self.insns:
                     self.insns[(nb, nxt)].label = True
+            # Appel ou saut vers une fenêtre commutable (dyn_call) : toutes les banques possibles
+            if ins.mn in ('JSR', 'JMP') and ins.mode == 'abs' and self.bank_for(ins.bank, ins.pc, ins.target) is None:
+                for b in range(16):
+                    if (b, ins.target) in self.insns:
+                        self.insns[(b, ins.target)].label = True
         self.stack_analysis()
         self.return_sites()
         self.liveness()
@@ -1580,7 +1587,6 @@ class Gen:
             if not jump:
                 e(f'bra.s   {done}')
             e(f'{lx}:')
-            self.rc.dyn_targets[b].add(addr)
         e(f'move.w  #${addr:04X},d3')
         e(f'{op}     rt_dispatch_{op}')
         if not jump:
@@ -1768,7 +1774,7 @@ def generate(rc):
                 g.canonicalize(ALLF)
             except RuntimeError:
                 pass
-            g.to_interp(prev_end)
+            g.jump(ins, prev_end, g.target_label(ins, prev_end))    # suite dans la banque suivante
         lines += g.out
         lines.append('')
     shorten(lines)
@@ -1796,8 +1802,6 @@ def generate(rc):
     for (b, pc), ins in rc.insns.items():
         if ins.label:
             entries[b].add(pc)
-    for b, addrs in rc.dyn_targets.items():
-        entries[b].update(a for a in addrs if (b, a) in rc.insns)
     for b in range(16):
         lines.append(f'    dc.l    nes_dyn_a{b},nes_dyn_p{b},{len(entries[b])}')
     for b in range(16):

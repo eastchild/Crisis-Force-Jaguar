@@ -258,8 +258,9 @@ def clean():
 
 
 def generated_files():
-    """Fichiers produits par tools/recomp6502.py à partir de la ROM (non versionnés)"""
-    return [os.path.join(SOURCE_DIR, 'nes_code.s'),
+    """Fichiers produits par tools/recomp6502.py et tools/gen_interp.py (non versionnés)"""
+    return [os.path.join(SOURCE_DIR, 'nes_interp.s'),
+            os.path.join(SOURCE_DIR, 'nes_code.s'),
             os.path.join(INCLUDE_DIR, 'nes', 'prg.bin'),
             os.path.join(INCLUDE_DIR, 'nes', 'chr.bin')]
 
@@ -271,6 +272,7 @@ def generated_up_to_date():
         return False
     assets = os.path.join(PROJECT_DIR, 'assets')
     inputs = [os.path.join(TOOLS_DIR, 'recomp6502.py'), os.path.join(TOOLS_DIR, 'rom_patches.py'),
+              os.path.join(TOOLS_DIR, 'gen_interp.py'),
               os.path.join(assets, 'irq_code.json')]
     inputs += glob.glob(os.path.join(assets, 'trace', '*.json'))
     rom = rom_path.find_rom()
@@ -281,19 +283,20 @@ def generated_up_to_date():
 
 def recompile():
     """Recompilation du code 6502 de la ROM (tools/recomp6502.py) : nes_code.s, prg.bin,
-    chr.bin. Faite si l'un d'eux manque ou est périmé, ou avec --recomp."""
+    chr.bin ; et interpréteur de secours (tools/gen_interp.py) : nes_interp.s. Faite si
+    l'un d'eux manque ou est périmé, ou avec --recomp."""
     if not ARGS.recomp and generated_up_to_date():
         return True
     log('Recompilation du code 6502 (tools/recomp6502.py)...')
-    result = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(TOOLS_DIR, 'recomp6502.py')],
-                            capture_output=True, text=True, encoding='utf-8', errors='replace')
-    out = (result.stdout + result.stderr).strip().splitlines()
-    for line in out[:3]:
-        log(line, error=result.returncode != 0)
-    if result.returncode != 0:
-        for line in out[3:]:
-            log(line, error=True)
-    return result.returncode == 0 and all(os.path.exists(f) for f in generated_files())
+    for tool in ('gen_interp.py', 'recomp6502.py'):
+        result = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(TOOLS_DIR, tool)],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace')
+        out = (result.stdout + result.stderr).strip().splitlines()
+        for line in out if result.returncode else out[:3]:
+            log(line, error=result.returncode != 0)
+        if result.returncode != 0:
+            return False
+    return all(os.path.exists(f) for f in generated_files())
 
 
 def check_hw_rules():
