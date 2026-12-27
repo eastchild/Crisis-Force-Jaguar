@@ -64,6 +64,21 @@ HLE = {
     (5, 0xB21C): 'hle_move',        # déplacement des objets 0-$1F
     (5, 0xB8DA): 'hle_move2',       # et $20-$2B
     (5, 0xB1D3): 'hle_ydown',       # objets 0-$1F : Y += 1
+    (0, 0x95CF): 'hle_hitscan',     # objets touchés par un autre
+    (0, 0x8024): 'hle_hitloop',     # contacts : objets actifs
+    (15, 0xF2E6): 'hle_objprep',    # objets $20-$39 : préparation
+    (15, 0xF31E): 'hle_objlife',    # puis défilement et vie de chacun
+    (15, 0xF760): 'hle_objjump',    # routine d'un objet selon son type
+    (14, 0xCD1B): 'hle_objscroll',  # objets $39-$20 : défilement
+    (14, 0xCD3D): 'hle_objstep',    # objets 0-$1F : déplacement
+    (14, 0xCEA4): 'hle_objfind1',   # premier objet de type 1
+    (5, 0xAEAA): 'hle_hudspr',      # un sprite du HUD
+    (14, 0xD3A0): 'hle_objmove',    # objet : avance de sa vitesse
+    (14, 0xD3B5): 'hle_scrollxy',   # objet entraîné par le défilement
+    (14, 0xD3CC): 'hle_scrollx',
+    (15, 0xF706): 'hle_objrun',     # attributs d'un objet, puis sa routine
+    (14, 0xD50D): 'hle_addxy',      # position += vitesse
+    (14, 0xD52D): 'hle_addy',
     (15, 0xEB08): 'hle_nmi_cli',    # IRQ autorisées par le NMI
     (15, 0xEBBB): 'hle_chr_all',    # banques CHR de l'image
     (15, 0xED2F): 'hle_chr47_off',  # banques CHR en cours d'image
@@ -213,6 +228,9 @@ class Recompiler:
                 self.indirect[(b, pc)].update(tuple(x) for x in tg)
             for b, pc, tg in t.get('data_banks', []):
                 self.data_banks[(b, pc)].update(tuple(x) for x in tg)
+        # Bruitages : numéro hors table, le pointeur vaut $1F1E (miroir de la RAM) -> rt_rd_ind
+        for k in ((12, 0x8770), (12, 0x877D)):
+            self.data_banks.pop(k, None)
         self.insns = {}          # (banque, pc) -> Insn
         # Instructions exécutées en IRQ (tools/ppu_timing.py) : cycles 6502 comptés
         tp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'irq_code.json')

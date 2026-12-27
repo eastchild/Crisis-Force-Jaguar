@@ -744,11 +744,31 @@ Images de jeu perdues sur 20000 images (jagrun NTSC, partie automatique) :
 
 Aucune erreur ni exception. L'interpréteur servait encore 1 à 3 fois au niveau 1 (`$8132`, visée par la table de sauts de `$F50A`) : ces tables passent maintenant par le répartiteur, et il ne sert plus. Comparaison avec la NES sans écart : niveau 5 sur 4000 images, les autres sur 600 images après une minute de jeu.
 
+## Vingt-neuvième retour : encore moins de ralentissements
+
+Images de jeu perdues sur 20000 images (jagrun NTSC, partie automatique) :
+
+| Niveau | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| Avant | 4,1 % | 12,2 % | 14,7 % | 4,9 % | 20,1 % | 13,3 % | 12,4 % |
+| Après | 3,1 % | 5,7 % | 6,1 % | 1,0 % | 10,9 % | 4,2 % | 4,1 % |
+
+En PAL : moins de 1 % à tous les niveaux. Images calculées mais pas affichées faute de rendu fini : moins de 100 sur 20000 à chaque niveau (plus de 3300 au niveau 1 avant).
+
+- **68000** (`nes_hle.s`) : boucles des objets en code natif (déplacement, défilement, durée de vie, collisions, recherche d'une place libre, HUD), pistes du son lues sans repasser par le code recompilé, changement de banque allégé (`SETBANKS`).
+- **GPU, sprites** (`gpu.s`) : quatre lignes lues à la fois, tests faits une fois par sprite, miroir horizontal calculé en parallèle, constantes dans la seconde banque de registres.
+- **GPU, décor** : tuiles et attributs lus par groupes de quatre colonnes. La colonne de départ est arrondie à un multiple de 4 : jusqu'à trois colonnes de plus sont dessinées, hors de l'image.
+- **Boss du niveau 1** : le GPU mettait 17 ms par image, plus qu'un champ. Environ 466 images affichées sur 500, contre 251.
+- **Bruitage :** aux niveaux 1 et 6, une note différait de la NES une fois en 4000 images, déjà avant ce travail. Le jeu lit hors de sa table, et le pointeur tombe sur `$1F1E`, un miroir de la RAM. Ces deux lectures (`12:8770`, `12:877D`) passent maintenant par `rt_rd_ind`.
+- **Simulateur :** `jrisc.py` connaît `ror`, `moveta` et `movefa`.
+
+**Vérifications :** `recomp_test` à 0 échec (4000 images avec `--lives` pour les niveaux 1 à 7, `--2p`, `--options`, `--interp`) ; ancien dessin du GPU contre nouveau : identiques sur 1176 rendus et 150 scènes au hasard ; `ol_test` et `sound_test` à 0 écart, `dsp_test` correct ; `jagrun_stages` sur 20000 images, niveaux 1 à 7 en NTSC et PAL, sans erreur ni piège ; JagMCP (PAL) niveaux 1 et 5 à 50 images/s sur 2400 images ; MAME niveaux 1, 2 et 5 sans erreur. Pas essayé dans BigPEmu, Virtual Jaguar ni sur console.
+
 ## Reste à faire
 
 1. **BigPEmu : confirmé le 2026-10-18** par l'utilisateur avec `CrisisForce_perfhud.j64` : J et A restent à 60 au niveau 2, comme JagMCP le prévoyait. BigPEmu ne peut être ni piloté ni capturé depuis un script : les essais suivants se font toujours à la main.
 2. **Matériel réel** (cartouche flash ou Skunkboard).
 3. **Mode 2 joueurs** avec deux manettes.
-4. **Retard restant en NTSC** (4 à 20 % des images de jeu sur 20000 images, niveau 5 au pire) ; pistes : `hle_sprites`, `hle_vflush`, copie de l'OAM.
+4. **Retard restant en NTSC** (1 à 11 % des images de jeu sur 20000 images, niveau 5 au pire), réparti sur beaucoup de petites routines.
 
 *Document mis à jour : 2026-12-27*

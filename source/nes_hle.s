@@ -352,6 +352,14 @@ hle_sprites:
     moveq   #0,d1
     moveq   #64,d2
     moveq   #2,d7
+.lxl4:
+    moveq   #3,d3                      ; 4 cases vides d'un coup
+    and.b   d7,d3
+    bne.s   .lxl
+    tst.l   (a4,d7.w)
+    bne.s   .lxl
+    addq.b  #4,d7
+    bra.s   .lxn2
 .lxl:
     move.b  (a4,d7.w),d3
     beq.s   .lxn
@@ -368,7 +376,7 @@ hle_sprites:
     addq.b  #1,d7
 .lxn2:
     cmpi.b  #$20,d7
-    bcs.s   .lxl
+    bcs.s   .lxl4
 .lxd:
     moveq   #64,d1                     ; entrées écrites (la suivante, peut-être
     sub.b   d2,d1                      ; à demi écrite, est ignorée)
@@ -893,6 +901,502 @@ hle_move2:
     bra     hle_ret_c1
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Parcours des tables d'objets : la plupart des cases sont vides, elles sont
+;; passées ici d'un coup (dbcc) ; les cases occupées suivent le code d'origine.
+;; Tables en WRAM (a4) : type 522 ($620A), défilement 638 ($627E), X 290, Y 116.
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; $95CF (banque 0) : objets Y à $20 qui touchent l'objet $64 (boîtes $00 / $01 plus celles de
+;; la table $996E). Contact : suite en $9633. Sortie : Y = $1F, retenue = 0, N = 1, Z = 0.
+hle_hitscan:
+    lea     522+1(a4),a0
+    adda.w  d2,a0
+    moveq   #-$20,d4
+    add.w   d2,d4
+    moveq   #1,d3
+    move.w  d1,d7                      ; X à l'entrée : mot haut
+    swap    d7
+    moveq   #0,d1
+    move.b  ZP+$64(a5),d1
+    lea     (a4,d1.w),a1
+    move.b  290(a1),d1                 ; X et Y de l'objet $64
+    move.b  116(a1),d2
+    move.b  ZP+$00(a5),d7
+    lea     prg_rom+$196E,a1           ; $996E (et $999D = + $2F)
+    suba.l  a3,a3                      ; dernier objet dont la boîte a été lue
+.lscan:
+    cmp.b   -(a0),d3                   ; retenue si type > 1
+    dbcs    d4,.lscan
+    bcc     .lend
+    tst.b   1508-522(a0)
+    bmi.s   .lnext
+    tst.b   580-522(a0)
+    beq.s   .lnext
+    move.b  348-522(a0),d0
+    or.b    174-522(a0),d0
+    bne.s   .lnext
+    cmpi.b  #$18,116-522(a0)
+    bcs.s   .lnext
+    movea.l a0,a3
+    moveq   #0,d5
+    move.b  1566-522(a0),d5
+    move.b  (a1,d5.w),d5
+    add.b   d7,d5
+    move.b  d1,d0
+    sub.b   290-522(a0),d0
+    svs     d6
+    bcc.s   .lx
+    move.b  290-522(a0),d0
+    sub.b   d1,d0
+    svs     d6
+.lx:
+    cmp.b   d5,d0
+    bcc.s   .lnext
+    bsr.s   .lbox                      ; $02, $03
+    move.b  d2,d0
+    sub.b   116-522(a0),d0
+    svs     d6
+    bcc.s   .ly
+    move.b  116-522(a0),d0
+    sub.b   d2,d0
+    svs     d6
+.ly:
+    cmp.b   ZP+$03(a5),d0
+    bcs.s   .lhit
+.lnext:
+    dbra    d4,.lscan
+    bra.s   .lend
+.lhit:
+    moveq   #0,d1
+    move.b  ZP+$64(a5),d1
+    moveq   #$20,d2
+    add.w   d4,d2
+    jmp     L09633
+;; $02, $03 = boîte de l'objet a3 plus $00, $01
+.lbox:
+    moveq   #0,d5
+    move.b  1566-522(a3),d5
+    move.b  (a1,d5.w),d0
+    add.b   d7,d0
+    move.b  d0,ZP+$02(a5)
+    move.b  $2F(a1,d5.w),d0
+    add.b   ZP+$01(a5),d0
+    move.b  d0,ZP+$03(a5)
+    rts
+.lend:
+    move.l  a3,d5
+    beq.s   .lnone
+    bsr.s   .lbox
+    move.b  ZP+$64(a5),d7
+    bra.s   .lx1
+.lnone:
+    swap    d7
+.lx1:
+    moveq   #0,d1
+    move.b  d7,d1
+    moveq   #$1F,d2
+hle_ret_c0:
+    moveq   #0,d4
+    add.b   d4,d4                      ; retenue = 0
+    moveq   #-1,d4                     ; N = 1, Z = 0
+    addq.w  #2,a2
+    rts
+
+;; $8024 (banque 0) : objets X à $1D, contacts des objets actifs. Sortie : X = $1E, A = 0,
+;; retenue = 1.
+hle_hitloop:
+    lea     638(a4),a0
+    adda.w  d1,a0
+    moveq   #$1D,d4
+    sub.w   d1,d4
+.l1:
+    tst.b   (a0)+
+    dbne    d4,.l1
+    beq.s   .lend
+    moveq   #$1D,d1
+    sub.w   d4,d1
+    move.b  d1,ZP+$64(a5)
+    subq.w  #2,a2
+    jsr     L08CB0
+    jmp     L0802C
+.lend:
+    move.b  #$1D,ZP+$64(a5)
+    moveq   #$1E,d1
+    moveq   #0,d0
+    bra     hle_ret_c1
+
+;; $F2E6 (banque fixe) : objets X à $39, préparation ; puis $F31E : défilement et vie de chacun.
+hle_objprep:
+    lea     522(a4),a0
+    adda.w  d1,a0
+    moveq   #$39,d4
+    sub.w   d1,d4
+.l1:
+    tst.b   (a0)+
+    dbne    d4,.l1
+    beq.s   .lend
+    moveq   #$39,d1
+    sub.w   d4,d1
+    moveq   #0,d2
+    move.b  -1(a0),d2
+    cmpi.b  #2,d2
+    bcs.s   .llink
+    move.b  d2,ZP+$65(a5)
+    move.b  d1,ZP+$64(a5)
+    tst.b   580-523(a0)
+    beq.s   .llink
+    move.b  174-523(a0),d0
+    or.b    348-523(a0),d0
+    bne.s   .lout                      ; hors écran : code d'origine
+    cmpi.b  #$F0,116-523(a0)
+    bcc.s   .llink
+    ori.b   #$80,580-523(a0)
+.llink:
+    moveq   #0,d2
+    move.b  1740-523(a0),d2
+    beq.s   .lnext
+    lea     1740(a4),a1
+    move.b  d2,(a1,d2.w)
+.lnext:
+    dbra    d4,.l1
+.lend:
+    moveq   #$20,d1
+    bra.s   hle_objlife
+.lout:
+    jmp     LFF33C
+
+hle_objlife:
+    lea     638(a4),a0
+    lea     522(a4),a1
+    adda.w  d1,a0
+    adda.w  d1,a1
+    moveq   #$39,d4
+    sub.w   d1,d4
+.l2:
+    move.b  (a0)+,d0
+    or.b    (a1)+,d0
+    dbne    d4,.l2
+    beq.s   .lend
+    moveq   #$39,d1
+    sub.w   d4,d1
+    lea     (a4,d1.w),a0
+    move.b  638(a0),d0
+    beq.s   .lstill
+    bsr     scroll_obj
+    lea     (a4,d1.w),a0
+.lstill:
+    moveq   #0,d2
+    move.b  522(a0),d2
+    beq.s   .lnext
+    ;; $F388 : sa routine ($F706), sauf s'il n'a plus de vie ($6658), ou l'objet dont il
+    ;; dépend ($66CC) : code d'origine
+    subq.w  #2,a2
+    cmpi.b  #$FF,d2
+    beq.s   .lorig
+    tst.b   1624(a0)
+    beq.s   .lorig
+    moveq   #0,d3
+    move.b  1740(a0),d3
+    bmi.s   .lorig
+    beq.s   .lrun
+    lea     (a4,d3.w),a1
+    tst.b   1740(a1)
+    bmi.s   .lorig
+    tst.b   1624(a1)
+    beq.s   .lorig
+    move.b  d2,ZP+$65(a5)
+.lrun:
+    cmpi.b  #2,d2
+    bcs.s   .lorig
+    move.b  d1,ZP+$64(a5)
+    bsr     hle_objrun
+    bra.s   .lnext
+.lorig:
+    jsr     LFF388
+.lnext:
+    addq.b  #1,d1
+    cmpi.b  #$3A,d1
+    bcs     hle_objlife
+.lend:
+    moveq   #$3A,d1
+    addq.w  #2,a2
+    rts
+
+;; $CEA4 (banque fixe) : premier objet de type 1 parmi X à $0A (en descendant). Suite en $CEB1 ;
+;; aucun : X = 9, retenue = 0, N = 1.
+hle_objfind1:
+    lea     522+1(a4),a0
+    adda.w  d1,a0
+    moveq   #-10,d4
+    add.w   d1,d4
+    moveq   #1,d0
+.l1:
+    cmp.b   -(a0),d0
+    dbeq    d4,.l1
+    bne.s   .lnone
+    moveq   #10,d1
+    add.w   d4,d1
+    jmp     LECEB1
+.lnone:
+    moveq   #9,d1
+    bra     hle_ret_c0
+
+;; $AEAA (banque 5) : un sprite du HUD ($10-$13 : Y, tuile A, attributs, X) en OAM $0200+$09 ;
+;; X du suivant += 12. Plus d'entrée libre ($08) : sort aussi de l'appelant (PLA PLA).
+hle_hudspr:
+    move.b  d0,ZP+$11(a5)
+    move.b  d2,ZP+$65(a5)
+    moveq   #0,d1
+    move.b  ZP+$09(a5),d1
+    addi.b  #$44,ZP+$09(a5)
+    lea     nes_ram+$200,a0
+    move.l  ZP+$10(a5),(a0,d1.w)
+    addq.b  #4,d1
+    move.b  ZP+$13(a5),d0
+    addi.b  #$0C,d0
+    svs     d6
+    move.b  d0,ZP+$13(a5)
+    subx.b  d4,d4                      ; retenue gardée
+    subq.b  #1,ZP+$08(a5)
+    bne.s   .lr
+    addq.w  #2,a2
+    addq.l  #4,sp
+.lr:
+    add.b   d4,d4
+    addq.w  #2,a2
+    tst.b   ZP+$08(a5)
+    rts
+
+;; $CD1B (banque fixe) : objets X à $20 (en descendant), défilement. Sortie : X = $1F, retenue = 1.
+hle_objscroll:
+    lea     638+1(a4),a0
+    adda.w  d1,a0
+    moveq   #-$20,d4
+    add.w   d1,d4
+.l1:
+    move.b  -(a0),d0
+    dbne    d4,.l1
+    beq.s   .lend
+    moveq   #$20,d1
+    add.w   d4,d1
+    lea     (a4,d1.w),a0
+    bsr.s   scroll_obj
+    subq.b  #1,d1
+    cmpi.b  #$1F,d1
+    bne.s   hle_objscroll
+.lend:
+    moveq   #$1F,d1
+    bra     hle_ret_c1
+
+;; Objet X (a0 = a4 + X, d0 = $627E,X) entraîné par le décor : $D3B5, ou $D3CC (X seulement)
+;; si d0 < 0, en une fois. A, V et retenue ne servent pas aux deux appelants. Conserve d1.
+scroll_obj:
+    tst.b   $4EA-$80(a5)
+    bne.s   .l16
+    move.b  ZP+$6E(a5),d3
+    add.b   d3,232(a0)
+    move.b  ZP+$6D(a5),d3
+    move.b  290(a0),d4
+    addx.b  d3,d4
+    move.b  d4,290(a0)
+    tst.b   d0
+    bmi.s   .lr
+    clr.w   ZP+$00(a5)                 ; ($00-$03 : laissées par $D3B5)
+    move.b  ZP+$5E(a5),d3
+    move.b  d3,ZP+$02(a5)
+    add.b   d3,58(a0)
+    move.b  ZP+$5D(a5),d3
+    move.b  d3,ZP+$03(a5)
+    smi     d5
+    move.b  116(a0),d4
+    addx.b  d3,d4
+    move.b  d4,116(a0)
+    moveq   #0,d4
+    addx.b  d4,d5                      ; octet haut : +1, -1 ou inchangé
+    beq.s   .lr
+    add.b   d5,174(a0)
+.lr:
+    rts
+.l16:
+    subq.w  #2,a2
+    tst.b   d0
+    bpl.s   hle_scrollxy
+    bra.s   hle_scrollx
+
+;; $CD3D (banque fixe) : objets X à $1F, déplacement des objets actifs. Suite en $CD52 / $CD75.
+hle_objstep:
+    lea     638(a4),a0
+    adda.w  d1,a0
+    moveq   #$1F,d4
+    sub.w   d1,d4
+.l1:
+    tst.b   (a0)+
+    dbne    d4,.l1
+    beq.s   .lend
+    moveq   #$1F,d1
+    sub.w   d4,d1
+    move.b  $4D3-$80(a5),d0
+    beq.s   .lgo
+    ori.b   #$20,464-639(a0)
+.lgo:
+    subq.w  #2,a2
+    bsr     hle_objmove
+    jmp     LECD52
+.lend:
+    moveq   #$20,d1
+    subq.w  #2,a2
+    jsr     LFF137
+    jmp     LECD78
+
+;; $D3B5 (banque fixe) : objet X entraîné par le décor : défilement horizontal ($D3CC), puis
+;; Y += $5D.$5E.
+hle_scrollxy:
+    subq.w  #2,a2
+    bsr.s   hle_scrollx
+    clr.w   ZP+$00(a5)
+    move.b  ZP+$5E(a5),ZP+$02(a5)
+    move.b  ZP+$5D(a5),ZP+$03(a5)
+    bra.s   hle_addy                   ; (vitesse X nulle)
+
+;; $D3CC : X += $6D.$6E ; en 16 bits si $04EA.
+hle_scrollx:
+    tst.b   $4EA-$80(a5)
+    bne.s   .l16
+    lea     (a4,d1.w),a0
+    move.b  ZP+$6E(a5),d3
+    add.b   d3,232(a0)
+    move.b  ZP+$6D(a5),d3
+    move.b  290(a0),d0
+    addx.b  d3,d0
+    svs     d6
+    move.b  d0,290(a0)
+    addq.w  #2,a2
+    rts
+.l16:
+    move.b  ZP+$6E(a5),ZP+$00(a5)
+    move.b  ZP+$6D(a5),ZP+$01(a5)
+    clr.w   ZP+$02(a5)
+    bra.s   hle_addxy
+
+;; $D3A0 : l'objet X avance de sa vitesse ($632C.$6366, $62B8.$62F2).
+hle_objmove:
+    lea     (a4,d1.w),a0
+    move.b  870(a0),ZP+$00(a5)
+    move.b  812(a0),ZP+$01(a5)
+    move.b  754(a0),ZP+$02(a5)
+    move.b  696(a0),ZP+$03(a5)
+
+;; $D50D (banque fixe) : X puis Y de l'objet X += vitesses signées $01.$00 et $03.$02 ;
+;; $D52D : Y seulement. Sortie : A = Y haut, drapeaux du dernier ADC #0.
+hle_addxy:
+    lea     (a4,d1.w),a0
+    move.b  ZP+$00(a5),d3
+    add.b   d3,232(a0)
+    move.b  ZP+$01(a5),d3
+    smi     d5
+    move.b  290(a0),d0
+    addx.b  d3,d0
+    move.b  d0,290(a0)
+    moveq   #0,d4
+    addx.b  d4,d5                      ; octet haut : +1, -1 ou inchangé
+    add.b   d5,348(a0)
+    bra.s   hle_addy1
+hle_addy:
+    lea     (a4,d1.w),a0
+hle_addy1:
+    move.b  ZP+$02(a5),d3
+    add.b   d3,58(a0)
+    move.b  ZP+$03(a5),d3
+    smi     d5
+    move.b  116(a0),d0
+    addx.b  d3,d0
+    scs     d4                         ; retenue de l'addx (move l'efface)
+    move.b  d0,116(a0)
+    move.b  174(a0),d0
+    add.b   d5,d0                      ; DEC (vitesse négative)
+    neg.b   d4
+    add.b   d4,d0                      ; ADC #0 : retenue, V
+    svs     d6
+    move.b  d0,174(a0)
+    addq.w  #2,a2
+    rts
+
+;; $F706 (banque fixe) : attributs de l'objet X (clignotement $6692 quand il est touché), puis
+;; sa routine, avec les banques de son type si besoin ($F751, $F757).
+hle_objrun:
+    lea     (a4,d1.w),a0
+    moveq   #$20,d0                    ; seul le bit 5 (derrière le décor) reste
+    and.b   406(a0),d0
+    beq.s   .l1
+    ori.b   #$80,d0
+.l1:
+    move.b  d0,406(a0)
+    moveq   #0,d2
+    move.b  1682(a0),d3
+    beq.s   .l2
+    subq.b  #1,1682(a0)
+    move.b  ZP+$64(a5),d2
+    lea     1682(a4),a1
+    bra.s   .l3
+.l2:
+    move.b  1740(a0),d2                ; objet dont il dépend
+    beq.s   .l4
+    lea     1682(a4),a1
+    move.b  (a1,d2.w),1682(a0)
+.l3:
+    moveq   #3,d3
+    and.b   (a1,d2.w),d3
+    or.b    d3,d0
+    ori.b   #$80,d0
+    move.b  d0,406(a0)
+.l4:
+    move.b  522(a0),d2
+    cmpi.b  #$1D,d2
+    bcs.s   .lb1
+    cmpi.b  #$83,d2
+    bcs.s   hle_objjump
+    beq.s   .lb2
+    cmpi.b  #$8A,d2
+    beq.s   .lb2
+    cmpi.b  #$8C,d2
+    beq.s   .lb2
+    cmpi.b  #$8E,d2
+    beq.s   .lb2
+    cmpi.b  #$BB,d2
+    bne.s   hle_objjump
+.lb2:
+    jmp     LFF757
+.lb1:
+    jmp     LFF751
+
+;; $F760 (banque fixe) : routine de l'objet X, table $F788 (4 octets par type, 2e adresse si $6244
+;; est impair) : JMP ($0008) avec Y = $63DA,X.
+hle_objjump:
+    lea     (a4,d1.w),a0
+    moveq   #0,d5
+    move.b  522(a0),d5
+    add.w   d5,d5
+    btst    #0,580(a0)
+    beq.s   .l1
+    addq.w  #1,d5
+.l1:
+    add.w   d5,d5
+    addi.w  #$F788,d5                  ; (jamais de retenue : X = 0)
+    move.w  d5,d3
+    rol.w   #8,d3
+    move.w  d3,ZP+$00(a5)
+    lea     HTAB+$10000,a1             ; toujours dans la banque 15 (adresse signée)
+    move.w  (a1,d5.w),d3
+    move.w  d3,ZP+$08(a5)
+    move.b  d3,d0
+    rol.w   #8,d3
+    sf      d6
+    moveq   #0,d2
+    move.b  986(a0),d2
+    move.w  sr,d4
+    jmp     rt_dispatch_jmp
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Banques CHR changées en cours d'image (banque fixe). Les 8 écritures se
 ;; suivent en un tiers de ligne : datées ensemble, à la dernière (a3 = cycles
 ;; 6502 écoulés, cf. rt_ppu_time).
@@ -1065,20 +1569,27 @@ hle_chr47:
 ;; Retenue (X) conservée ; la pile 6502 n'est pas écrite (PHA / PLA équilibrés).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; $F0A1 : banques Y / Y+1, notées dans la pile. Sortie : A, X, Y+1, N/Z de A.
-hle_bankpush:
-    subx.b  d7,d7
-    lea     ZP+$70(a5),a0
-    moveq   #0,d4
-    move.b  (a0),d4
-    addq.b  #1,d4
-    move.b  d4,(a0)
-    move.b  d2,1(a0,d4.w)
-    bsr.s   hle_setbanks
-    add.b   d7,d7
-    addq.w  #2,a2
-    tst.b   d0
-    rts
+;; Banques d2 (0-255) en $8000 et d2+1 en $A000 ; d2 += 1. Détruit d3, d4, d5, a0, a1.
+;; Les deux fenêtres ont la même base : banques voisines, adresses signées. ($9008 bit 1,
+;; l'échange $8000 / $C000, n'est jamais demandé par le jeu : une seule écriture, 1 au départ.)
+    .macro  SETBANKS
+    cmpi.b  #15,d2
+    bcc.s   .lgen\~
+    move.w  d2,d3
+    add.w   d3,d3
+    add.w   d3,d3
+    add.w   d3,d3
+    movem.l hle_banktab(pc,d3.w),d3-d4
+    move.l  d3,rt_slotptr+0(a6)
+    move.l  d3,rt_slotptr+4(a6)
+    move.w  d4,rt_slotbank+0(a6)
+    move.w  d4,rt_prgreg0(a6)
+    addq.b  #1,d2
+    bra.s   .lok\~
+.lgen\~:
+    bsr     hle_setbanks_gen
+.lok\~:
+    .endm
 
 ;; $F0C4 : pareil que $F0B6, tous les registres et drapeaux conservés
 hle_bankpop_all:
@@ -1098,6 +1609,21 @@ hle_bankpop:
     addq.w  #2,a2
     rts
 
+;; $F0A1 : banques Y / Y+1, notées dans la pile. Sortie : A, X, Y+1, N/Z de A.
+hle_bankpush:
+    subx.b  d7,d7
+    lea     ZP+$70(a5),a0
+    moveq   #0,d4
+    move.b  (a0),d4
+    addq.b  #1,d4
+    move.b  d4,(a0)
+    move.b  d2,1(a0,d4.w)
+    SETBANKS
+    add.b   d7,d7
+    addq.w  #2,a2
+    tst.b   d0
+    rts
+
 hle_popbanks:
     lea     ZP+$70(a5),a0
     moveq   #0,d1
@@ -1105,35 +1631,20 @@ hle_popbanks:
     subq.b  #1,d1
     move.b  d1,(a0)
     move.b  1(a0,d1.w),d2
-;; Banques d2 en $8000 et d2+1 en $A000 ; d2 += 1. Détruit d3, d4, d5, a0, a1.
-hle_setbanks:
-    cmpi.b  #15,d2
-    bcc.s   .lgen
-    tst.b   rt_prgswap(a6)
-    bne.s   .lgen
-    move.w  d2,d3
-    lsl.w   #4,d3
-    lea     hle_banktab(pc,d3.w),a0
-    move.l  (a0)+,rt_slotptr+0(a6)
-    move.l  (a0)+,rt_slotptr+4(a6)
-    move.w  (a0),d3
-    move.w  d3,rt_slotbank+0(a6)
-    move.w  d3,rt_prgreg0(a6)
-    addq.b  #1,d2
+    SETBANKS
     rts
-.lgen:
+hle_banktab:                           ; base (rt_slotptr), 0, numéros
+HBANK   set     0
+    .rept   15
+    dc.l    prg_rom+(HBANK*8192)+$8000,(HBANK*256)+HBANK+1
+HBANK   set     HBANK+1
+    .endr
+hle_setbanks_gen:
     move.b  d2,d3
     bsr     rt_wr_prg0
     addq.b  #1,d2
     move.b  d2,d3
     bra     rt_wr_prg1
-hle_banktab:                           ; bases (rt_slotptr), numéros, 0
-HBANK   set     0
-    .rept   15
-    dc.l    prg_rom+(HBANK*8192)+$8000,prg_rom+((HBANK+1)*8192)+$6000
-    dc.w    (HBANK*256)+HBANK+1,0,0,0
-HBANK   set     HBANK+1
-    .endr
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; $C7CF (NMI) : tampon de mises à jour $0300 -> VRAM. Blocs : type (1 / 3 :
@@ -1430,8 +1941,8 @@ hle_block:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; $8163 (banque 12) : tour des 6 pistes du pilote son, appelé 4 fois par image. En
 ;; jeu ($76, $78 < 2) une seule des pistes de musique 0-3 avance à chaque appel
-;; ($0791 & 3) ; les bruitages (4 et 5) à tous. Seule la recherche des pistes à
-;; traiter est native : chacune est jouée par le code recompilé ($81FE).
+;; ($0791 & 3) ; les bruitages (4 et 5) à tous. Seules la recherche des pistes à
+;; traiter et leur durée sont natives ; notes et effets : code recompilé.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 hle_sound:
@@ -1478,8 +1989,46 @@ hle_sound:
     cmpi.b  #$72,d0
     bne.s   .lcr
 .lgo:
+    ;; $81FE : durée de la note, et tenue des pistes 0-3 ; suite en $824D (note
+    ;; suivante) ou $847D (effets des pistes 0-2). Décalages depuis $0686,X.
+    lea     prg_rom+(12*8192)+$1CC,a1  ; $81CC : registres de la piste
+    move.b  (a1,d1.w),ZP+$ED(a5)
+    adda.w  d1,a0
+    cmpi.b  #4,d1
+    bcc.s   .ldec
+    move.b  $78(a0),d0                 ; $06FE
+    beq.s   .lc1
+    move.b  $80(a0),d0                 ; $0706
+    beq.s   .ldec
+    bra.s   .lc2
+.lc1:
+    tst.b   $74(a0)                    ; $06FA
+    beq.s   .ldec
+    move.b  $70(a0),d0                 ; $06F6 impair ?
+    btst    #0,d0
+    beq.s   .ldec
+.lc2:
+    addq.b  #1,$6C(a0)                 ; $06F2
+    cmp.b   $6C(a0),d0
+    bne.s   .ldec
+    clr.b   $6C(a0)
+    tst.b   $80(a0)
+    beq.s   .lcr
+    move.b  $70(a0),d0
+    sub.b   $80(a0),d0
+    beq.s   .lcr
+    move.b  d0,$80(a0)
+    rts
+.ldec:
+    subq.b  #1,-6(a0)                  ; $0680
+    beq.s   .lnote
+    cmpi.b  #3,d1
+    bcc.s   .lcr
     subq.w  #2,a2
-    jmp     LC81FE
+    jmp     LC847D
+.lnote:
+    subq.w  #2,a2
+    jmp     LC824D
 .lcr:
     rts
 .lorig:

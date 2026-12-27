@@ -104,8 +104,24 @@ gpu_bg_band:
     moveq   #$10,r0
     and     r0,r7
     shlq    #8,r7
-    move    r20,r8
-    addq    #B_CHR,r8
+    ;; ses 4 banques du décor, copiées en RAM GPU (lues à chaque tuile) :
+    ;; r8 = gb_chr - (table >> 8)
+    move    r7,r0
+    shrq    #8,r0
+    move    r20,r1
+    add     r0,r1
+    addq    #B_CHR,r1
+    movei   #gb_chr,r8
+    move    r8,r3
+    sub     r0,r8
+    moveq   #4,r2
+gpu_bg_banks:
+    load    (r1),r0
+    addq    #4,r1
+    store   r0,(r3)
+    subq    #1,r2
+    jr      ne,gpu_bg_banks
+    addqt   #4,r3                      ; (délai)
     ;; plan et cache de la bande
     load    (r15+2),r0                 ; long B_CTRL..B_PLANE : plan dans le mot bas
     shlq    #16,r0
@@ -151,13 +167,7 @@ gpu_bg_yok:
     nop
     add     r5,r3
     addq    #7,r3
-    shrq    #3,r3                      ; nombre de rangées
-    moveq   #31,r2
-    cmp     r2,r3
-    jr      mi,gpu_bg_rowsok           ; au plus 31 rangées
-    nop
-    move    r2,r3
-gpu_bg_rowsok:
+    shrq    #3,r3                      ; nombre de rangées (31 au plus : 240 lignes)
     store   r3,(r14+GB_ROWS)
     ;; colonne logique de départ et besoin d'une 2e nametable
     load    (r15+1),r1
@@ -174,8 +184,7 @@ gpu_bg_rowsok:
     move    r1,r2
     shrq    #3,r2
     store   r2,(r14+GB_C0)
-    movei   #255,r2
-    add     r2,r1
+    add     r3,r1
     shrq    #3,r1
     store   r1,(r14+GB_TWOCOL)         ; dernière colonne (0-63)
 gpu_bg_rowloop:
@@ -252,6 +261,8 @@ gpu_bg_nextband:
 ;; Une rangée (GB_NY) de la nametable logique colonne r5 / rangée GB_LY
 ;; -> nametable physique (miroir) ; retour par (r31)
 gpu_bg_coldraw:
+    shrq    #2,r3                      ; (tuiles lues par 4)
+    shlq    #2,r3
     movei   #snap_regs+SR_MIRROR,r0
     loadb   (r0),r0
     load    (r14+GB_LY),r1
@@ -466,12 +477,11 @@ gpu_bg_sdiff:
     or      r22,r0
     store   r0,(r15)                   ; colonnes rendues (signature + 56)
     ;; Invariants de la rangée pour la boucle des tuiles : r2 = tuiles de la
-    ;; rangée, r1 = attributs ($3C0 + (ty>>2)*8), gb_rs = (ty & 2) << 1
+    ;; rangée, r1 = attributs ($3C0 + (ty>>2)*8), r0 de l'autre banque = (ty & 2) << 1
     moveq   #2,r0
     and     r2,r0
     shlq    #1,r0
-    movei   #gb_rs,r18
-    store   r0,(r18)
+    moveta  r0,r0
     move    r2,r1
     shrq    #2,r1
     shlq    #3,r1
@@ -481,29 +491,35 @@ gpu_bg_sdiff:
     shlq    #5,r2
     add     r4,r2
 gpu_bg_tile:
-    ;; lectures externes lancées en premier (tuile, attribut, clé en cache) :
-    ;; leur latence se recouvre avec les calculs indépendants
-    move    r3,r15
+    ;; toutes les 4 colonnes : 4 tuiles (r4) et leur octet d'attributs (r28)
+    moveq   #3,r0
+    and     r3,r0
+    jr      ne,gpu_bg_same
+    move    r3,r15                     ; (délai)
     add     r2,r15
-    loadb   (r15),r16                  ; tuile
+    load    (r15),r4
     move    r3,r17
     shrq    #2,r17
     add     r1,r17
-    loadb   (r17),r17                  ; attribut : $3C0 + (ty>>2)*8 + (tx>>2)
-    movei   #gb_rs,r18
-    load    (r18),r18
-    moveq   #2,r19
-    and     r3,r19
-    or      r19,r18                    ; décalage = ((ty & 2) << 1) | (tx & 2)
-    load    (r5),r19                   ; clé en cache
+    loadb   (r17),r28                  ; $3C0 + (ty>>2)*8 + (tx>>2)
+gpu_bg_same:
+    load    (r5),r19                   ; clé en cache (latence recouverte par la suite)
+    rorq    #24,r4                     ; tuile suivante dans l'octet bas
+    move    r4,r16
+    move    r28,r17
+    movefa  r0,r18
+    moveq   #2,r15
+    and     r3,r15
+    or      r15,r18                    ; décalage = ((ty & 2) << 1) | (tx & 2)
     ;; adresse CHR : table + tuile*16 -> banque de 1 Ko
-    shlq    #4,r16
+    shlq    #24,r16
+    shrq    #20,r16
     add     r7,r16
     move    r16,r0
     shrq    #10,r0
     shlq    #2,r0
     add     r8,r0
-    load    (r0),r0                    ; pointeur de la banque
+    load    (r0),r0                    ; pointeur de la banque (gb_chr)
     sh      r18,r17                    ; sh : décalage à droite si positif
     moveq   #3,r18
     and     r18,r17                    ; r17 = palette
@@ -526,8 +542,8 @@ gpu_bg_tile:
     move    r17,r0
     shlq    #7,r0
     xor     r0,r19
-    movei   #511,r0
-    and     r0,r19
+    shlq    #23,r19
+    shrq    #23,r19
     move    r19,r11
     shlq    #6,r11
     movei   #bg_tdata,r0
@@ -722,18 +738,28 @@ gsb_notlast:
     cmpq    #0,r1
     jr      ne,gsb_build
     add     r5,r2                      ; (délai) bande suivante
-    movei   #gpu_revnib,r9
-    moveq   #$0F,r10
+    movei   #$3C,r10
     movei   #$3FF,r13
+    ;; constantes de la boucle des rangées dans l'autre banque de registres (aucune
+    ;; interruption GPU) : r1 = rangée source en miroir vertical, r2 = gpu_spr_slow
+    ;; ou 0, r3 = gpu_smask, r4 = $10101010, r5 = gpu_spr_bits,
+    ;; r6 = gpu_spr_rownext
+    movei   #gpu_smask,r0
+    moveta  r0,r3
+    movei   #$10101010,r0
+    moveta  r0,r4
+    movei   #gpu_spr_bits,r0
+    moveta  r0,r5
+    movei   #gpu_spr_rownext,r0
+    moveta  r0,r6
     movei   #snap_oam+252,r4           ; sprite 63
     moveq   #0,r5
     bset    #6,r5                      ; 64 sprites
 gpu_spr_loop:
     load    (r4),r1                    ; y | tuile | attr | x
     move    r1,r11
-    shrq    #8,r11
-    movei   #$FF,r0
-    and     r0,r11                     ; attributs
+    shlq    #16,r11
+    shrq    #24,r11                    ; attributs
     move    r1,r2
     shrq    #24,r2                     ; y
     btst    #4,r11                     ; morceau au bord haut (Y négatif, rt_wr_4014)
@@ -747,19 +773,19 @@ gpu_spr_loop:
     jr      t,gpu_spr_yok
     nop
 gpu_spr_yneg:
-    movei   #256,r0
-    sub     r0,r2                      ; y - 256
+    shlq    #24,r2
+    sharq   #24,r2                     ; y - 256
 gpu_spr_yok:
     move    r1,r3
-    shrq    #16,r3
-    movei   #$FF,r0
-    and     r0,r3                      ; tuile
-    and     r0,r1                      ; x
+    shlq    #8,r3
+    shrq    #24,r3                     ; tuile
+    shlq    #24,r1
+    shrq    #24,r1                     ; x
     btst    #3,r11                     ; morceau au bord gauche (X négatif)
     jr      eq,gpu_spr_xok
     nop
-    movei   #256,r0
-    sub     r0,r1                      ; x - 256
+    shlq    #24,r1
+    sharq   #24,r1                     ; x - 256
 gpu_spr_xok:
     ;; Calque : bit 5 = derrière le décor
     movei   #snap_front,r0
@@ -825,136 +851,182 @@ gpu_spr_8x8:
 gpu_spr_tab:
     shlq    #4,r3
     add     r15,r3                     ; r3 = adresse CHR de la première tuile
-    ;; Couleur de base : 16 + palette*4 ; tables de conversion de cette palette
-    ;; (gpu_bgt + palette*128 : plan 0, plan 1 = +64) pour les rangées entières
-    moveq   #3,r16
-    and     r11,r16
-    move    r16,r26
+    ;; Tables de conversion de sa palette : plan 0 (r26), plan 1 (r20)
+    moveq   #3,r26
+    and     r11,r26
     shlq    #7,r26
     movei   #gpu_bgt,r0
     add     r0,r26
-    shlq    #2,r16
-    addq    #16,r16
-    ;; Ligne écran de départ : y + 1
-    addq    #1,r2
-    moveq   #0,r6                      ; rangée r dans le sprite
-    movei   #gs_bandtab,r31            ; bande courante (les lignes du sprite croissent)
-gpu_spr_row:
-    ;; Ligne écran y+1+r : < 0 (morceau au bord haut) -> rangée suivante ; < 240
-    move    r2,r17
-    add     r6,r17
-    movei   #gpu_spr_rownext,r0
-    jump    mi,(r0)
+    move    r26,r20
+    addq    #32,r20
+    addq    #32,r20
+    ;; Rangée entière par ces tables, ou pixel par pixel : sprite derrière le décor
+    ;; (masque du calque devant), ou x hors de 0..248
+    movei   #gpu_spr_slow,r15
+    cmpq    #0,r29
+    jr      ne,gpu_spr_how
     nop
-    movei   #240,r0
-    cmp     r0,r17
-    movei   #gpu_spr_next,r0
-    jump    cc,(r0)                    ; hors écran : sprite terminé
+    movei   #248,r0
+    cmp     r0,r1                      ; (x < 0 : très grand en non signé)
+    jr      hi,gpu_spr_how
     nop
-    ;; Rangée source : miroir vertical -> h-1-r
-    move    r6,r18
+    moveq   #0,r15
+gpu_spr_how:
+    moveta  r15,r2
+    ;; Miroir vertical : rangée source = r ouex (hauteur - 1) ; les 4 rangées d'un
+    ;; long sont prises de la dernière à la première (rotations de 8 au lieu de 24)
+    moveq   #0,r0
+    moveq   #24,r8
     btst    #7,r11
     jr      eq,gpu_spr_nov
     nop
-    move    r12,r18
-    subq    #1,r18
-    sub     r6,r18
+    move    r12,r0
+    subq    #1,r0
+    moveq   #8,r8
 gpu_spr_nov:
-    ;; r8 = pointeurs CHR de la bande qui contient la ligne r17 (recherche
-    ;; reprise à la bande de la rangée précédente)
-    move    r31,r19
+    moveta  r0,r1
+    ;; Lignes écran y+1+r limitées à 0..239 : première rangée r6, fin r12
+    addq    #1,r2
+    moveq   #0,r6
+    jr      pl,gpu_spr_top
+    nop
+    sub     r2,r6
+gpu_spr_top:
+    movei   #240,r0
+    sub     r2,r0
+    cmp     r12,r0
+    jr      cc,gpu_spr_bot
+    nop
+    move    r0,r12
+gpu_spr_bot:
+    movei   #gpu_spr_next,r0
+    cmp     r12,r6
+    jump    cc,(r0)                    ; rien de visible
+    nop
+    movei   #gs_bandtab,r31            ; bande suivante (les lignes du sprite croissent)
+    moveq   #0,r16                     ; fin de la bande courante
+gpu_spr_row:
+    move    r2,r17
+    add     r6,r17                     ; ligne écran
+    movefa  r5,r15
+    cmp     r16,r17
+    jr      cc,gsb_find                ; autre bande : ses banques CHR
+    moveq   #3,r0                      ; (délai)
+    and     r6,r0
+    jump    ne,(r15)                   ; 4 rangées par lecture
+    nop
+    jr      t,gsb_fetch
+    nop
 gsb_find:
-    load    (r19),r0
-    cmp     r0,r17
-    jr      cs,gsb_found               ; ligne < fin de bande
-    nop
-    jr      t,gsb_find
-    addq    #8,r19                     ; (délai)
-gsb_found:
-    move    r19,r31
-    addq    #4,r19
-    load    (r19),r8
-    ;; adresse = base + (rangée>>3)*16 + (rangée&7)
-    move    r18,r19
-    shrq    #3,r19
-    shlq    #4,r19
-    moveq   #7,r0
-    and     r0,r18
-    add     r19,r18
-    add     r3,r18
-    move    r18,r19
-    shrq    #10,r19
-    shlq    #2,r19
-    add     r8,r19
-    load    (r19),r19
-    and     r13,r18
-    add     r19,r18
-    loadb   (r18),r21                  ; plan 0
-    addq    #8,r18
-    loadb   (r18),r22                  ; plan 1
-    move    r21,r0
-    or      r22,r0
-    movei   #gpu_spr_rownext,r19
-    cmpq    #0,r0
-    jump    eq,(r19)
-    nop
-    ;; Miroir horizontal : inversion des bits des deux plans
+    load    (r31),r16
+    cmp     r16,r17
+    jr      cc,gsb_find
+    addq    #8,r31                     ; (délai)
+gsb_fetch:
+    ;; Rangées r6 & ~3 à + 3 : un long par plan (r28, r9)
+    move    r31,r19
+    subq    #4,r19
+    load    (r19),r19                  ; pointeurs CHR de la bande
+    movefa  r1,r18
+    move    r18,r25
+    xor     r6,r18                     ; rangée source
+    move    r18,r0
+    shrq    #3,r0
+    shlq    #4,r0
+    add     r3,r0                      ; + 16 par tuile
+    moveq   #4,r15
+    and     r18,r15
+    add     r15,r0
+    move    r0,r15
+    shrq    #10,r15
+    shlq    #2,r15
+    add     r19,r15
+    load    (r15),r15
+    and     r13,r0
+    add     r0,r15
+    load    (r15),r28                  ; plan 0
+    addq    #8,r15
+    load    (r15),r9                   ; plan 1
+    ;; rotation avant la première : (r6 & 3) rangées ; miroir : + 24 (= (h-1) * 8
+    ;; modulo 32)
+    moveq   #3,r0
+    and     r6,r0
+    mult    r8,r0
+    shlq    #3,r25
+    add     r25,r0
+    ror     r0,r28
+    ror     r0,r9
+    ;; Miroir horizontal : bits de chaque octet inversés, 4 rangées à la fois
+    movefa  r5,r15
     btst    #6,r11
-    jr      eq,gpu_spr_nohf
+    jump    eq,(r15)
     nop
-    move    r21,r0
-    movei   #gpu_rev8,r19
-    move    pc,r25
-    jump    t,(r19)
-    addq    #6,r25
-    move    r0,r21
-    move    r22,r0
-    move    pc,r25
-    jump    t,(r19)
-    addq    #6,r25
-    move    r0,r22
-gpu_spr_nohf:
+    movei   #$0F0F0F0F,r15
+    moveq   #4,r19
+    movei   #gpu_spr_rev,r18
+gpu_spr_rev:
+    move    r19,r25
+    neg     r25
+    move    r28,r0
+    move    r9,r21
+    sh      r19,r0
+    sh      r19,r21
+    and     r15,r0
+    and     r15,r21
+    and     r15,r28
+    and     r15,r9
+    sh      r25,r28
+    sh      r25,r9
+    or      r0,r28
+    or      r21,r9
+    ;; masque suivant : $0F0F0F0F -> $33333333 -> $55555555
+    move    r15,r0
+    sharq   #1,r25
+    sh      r25,r0
+    xor     r0,r15
+    shrq    #1,r19
+    jump    ne,(r18)
+    nop
+gpu_spr_bits:
+    ror     r8,r28                     ; rangée suivante dans l'octet bas
+    ror     r8,r9
+    ;; quartets x4 : hauts (pixels 0-3) r24 / r25, bas (4-7) r18 / r19
+    move    r28,r24
+    move    r9,r25
+    move    r28,r18
+    move    r9,r19
+    shrq    #2,r24
+    shrq    #2,r25
+    shlq    #2,r18
+    shlq    #2,r19
+    and     r10,r24
+    and     r10,r25
+    and     r10,r18
+    and     r10,r19
+    move    r24,r27
+    move    r18,r30
+    or      r25,r27
+    or      r19,r30
+    move    r27,r0
+    movefa  r6,r15
+    or      r30,r0
+    jump    eq,(r15)                   ; rangée vide
     ;; Destination : calque + ligne*256 + x
-    move    r17,r23
+    move    r17,r23                    ; (délai)
     shlq    #8,r23
     add     r14,r23
+    movefa  r2,r15
     add     r1,r23
-    ;; Rangée entière (sprite devant le décor, x dans 0..248) : 8 pixels par
-    ;; les tables en RAM GPU, fusionnés au calque en 2 ou 3 longs (au lieu de
-    ;; 8 storeb) ; sinon pixel par pixel (gpu_spr_slow)
-    cmpq    #0,r29
-    movei   #gpu_spr_slow,r15
-    jump    ne,(r15)                   ; sprite derrière : masque du calque devant
+    cmpq    #0,r15
+    jump    ne,(r15)                   ; pixel par pixel
     nop
-    movei   #248,r0
-    cmp     r0,r1                      ; x - 248 (x < 0 : très grand en non signé)
-    jump    hi,(r15)
-    nop
-    move    r21,r24
-    shrq    #4,r24
-    shlq    #2,r24                     ; quartet haut du plan 0 (x4)
-    move    r22,r25
-    shrq    #4,r25
-    shlq    #2,r25                     ; quartet haut du plan 1
-    move    r21,r18
-    and     r10,r18
-    shlq    #2,r18                     ; quartet bas du plan 0
-    move    r22,r19
-    and     r10,r19
-    shlq    #2,r19                     ; quartet bas du plan 1
-    movei   #gpu_smask,r15
-    move    r24,r0
-    or      r25,r0
-    add     r15,r0
-    load    (r0),r27                   ; masque des pixels 0-3 ($FF si non nul)
-    move    r18,r0
-    or      r19,r0
-    add     r15,r0
-    load    (r0),r30                   ; masque des pixels 4-7
-    move    r26,r20
-    addq    #32,r20
-    addq    #32,r20                    ; tables du plan 1
+    ;; 8 pixels par les tables en RAM GPU, fusionnés au calque en 2 ou 3 longs
+    movefa  r3,r15
     add     r26,r24
+    add     r15,r27
+    add     r15,r30
+    load    (r27),r27                  ; masque des pixels 0-3 ($FF si non nul)
+    load    (r30),r30                  ; masque des pixels 4-7
     add     r20,r25
     add     r26,r18
     add     r20,r19
@@ -962,15 +1034,14 @@ gpu_spr_nohf:
     load    (r25),r25
     load    (r18),r18
     load    (r19),r19
+    movefa  r4,r0
     or      r25,r24                    ; pixels 0-3 : couleur | palette << 2
     or      r19,r18                    ; pixels 4-7
-    movei   #$10101010,r0
     move    r27,r15
     and     r0,r15
+    and     r30,r0
     or      r15,r24                    ; + 16 (palettes des sprites) si non nul
-    move    r30,r15
-    and     r0,r15
-    or      r15,r18
+    or      r0,r18
     moveq   #3,r0
     and     r23,r0                     ; x & 3
     movei   #gpu_spr_mis,r15
@@ -989,7 +1060,7 @@ gpu_spr_nohf:
     and     r15,r19
     or      r18,r19
     store   r19,(r23)
-    movei   #gpu_spr_rownext,r0
+    movefa  r6,r0
     jump    t,(r0)
     nop
 gpu_spr_mis:
@@ -1033,14 +1104,19 @@ gpu_spr_mis:
     and     r15,r21
     or      r19,r21
     store   r21,(r23)
-    movei   #gpu_spr_rownext,r0
+    movefa  r6,r0
     jump    t,(r0)
     nop
 gpu_spr_slow:
+    move    r28,r21
+    move    r9,r22
+    moveq   #3,r18
+    and     r11,r18
+    shlq    #2,r18
+    addq    #16,r18                    ; couleur de base : 16 + palette*4
     move    r1,r24                     ; x courant
     moveq   #8,r25
-    movei   #256,r27
-    movei   #gpu_spr_px,r20
+    movei   #gpu_spr_px,r27
 gpu_spr_px:
     move    r21,r0
     shrq    #7,r0
@@ -1055,9 +1131,9 @@ gpu_spr_px:
     shlq    #1,r22
     cmpq    #0,r0
     jr      eq,gpu_spr_skip
-    cmp     r27,r24                    ; (délai) x < 256 ?
-    jr      cc,gpu_spr_skip
-    add     r16,r0                     ; (délai)
+    btst    #8,r24                     ; (délai) x hors de 0..255 ?
+    jr      ne,gpu_spr_skip
+    add     r18,r0                     ; (délai)
     storeb  r0,(r23)
     cmpq    #0,r29
     jr      eq,gpu_spr_skip
@@ -1068,7 +1144,7 @@ gpu_spr_px:
 gpu_spr_skip:
     addq    #1,r23
     subq    #1,r25
-    jump    ne,(r20)
+    jump    ne,(r27)
     addq    #1,r24                     ; (délai)
 gpu_spr_rownext:
     addq    #1,r6
@@ -1564,23 +1640,6 @@ gcr_r2:
     jump    t,(r8)
     nop
 
-;; r0 = octet -> r0 = octet aux bits inversés (r9 = table des quartets inversés)
-gpu_rev8:
-    move    r0,r15
-    and     r10,r15
-    shlq    #2,r15
-    add     r9,r15
-    load    (r15),r15                  ; inverse du quartet bas -> quartet haut
-    shlq    #4,r15
-    shrq    #4,r0
-    and     r10,r0
-    shlq    #2,r0
-    add     r9,r0
-    load    (r0),r0
-    or      r15,r0
-    jump    t,(r25)
-    nop
-
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Tables (RAM GPU)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1618,12 +1677,9 @@ gpu_bgt:
 gpu_smask:
     dc.l    $00000000,$000000FF,$0000FF00,$0000FFFF,$00FF0000,$00FF00FF,$00FFFF00,$00FFFFFF
     dc.l    $FF000000,$FF0000FF,$FF00FF00,$FF00FFFF,$FFFF0000,$FFFF00FF,$FFFFFF00,$FFFFFFFF
-;; Quartet aux bits inversés
-gpu_revnib:
-    dc.l    $0,$8,$4,$C,$2,$A,$6,$E,$1,$9,$5,$D,$3,$B,$7,$F
 ;; Variables du rendu du décor
 gb_vars:    dcb.l   11,0               ; (r14+GB_x)
-gb_rs:      dc.l    0                  ; (rangée & 2) << 1 : décalage des attributs
+gb_chr:     dcb.l   4,0                ; banques CHR du décor de la bande
 ;; Partagé avec le 68000 (accès en move.l seulement) : 1 = rendu demandé /
 ;; en cours, remis à 0 par le GPU (lu en RAM locale par gpu_wait)
 gpu_busy:   dc.l    0

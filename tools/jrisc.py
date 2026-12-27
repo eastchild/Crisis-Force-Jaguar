@@ -172,8 +172,8 @@ class JRisc:
             a = s32(reg[r2])
             self.c = a & 1
             reg[r2] = self.set_zn(a >> n)
-        elif op == 29:                                 # RORQ
-            n = (r1 or 32) & 31
+        elif op in (28, 29):                           # ROR, RORQ
+            n = (reg[r1] if op == 28 else r1) & 31
             a = reg[r2]
             self.c = (a >> 31) & 1
             reg[r2] = self.set_zn((a >> n) | (a << (32 - n)) if n else a)
@@ -191,6 +191,10 @@ class JRisc:
             reg[r2] = reg[r1]
         elif op == 35:                                 # MOVEQ
             reg[r2] = r1
+        elif op == 36:                                 # MOVETA (vers l'autre banque)
+            self.regs[self.bank is self.regs[0]][r2] = reg[r1]
+        elif op == 37:                                 # MOVEFA
+            reg[r2] = self.regs[self.bank is self.regs[0]][r1]
         elif op == 39:                                 # LOADB
             reg[r2] = self.load(reg[r1], 1)
         elif op == 40:
